@@ -396,6 +396,29 @@ class ScreenerClient:
                     ),
                 )
             )
+
+        # Enrich immediately from cached/live Screener SME index if symbols match
+        if items:
+            try:
+                sme_ref = self.fetch_universe("Both (NSE Emerge + BSE SME)")
+                by_sym = {s.symbol.upper(): s for s in sme_ref}
+                for item in items:
+                    ref = by_sym.get(item.symbol.upper())
+                    if ref:
+                        item.screener_id = item.screener_id or ref.screener_id
+                        item.url_path = ref.url_path
+                        item.exchange_board = ref.exchange_board
+                        item.cmp = item.cmp if item.cmp is not None else ref.cmp
+                        item.pe = item.pe if item.pe is not None else ref.pe
+                        item.market_cap_cr = item.market_cap_cr if item.market_cap_cr is not None else ref.market_cap_cr
+                        item.roce_pct = item.roce_pct if item.roce_pct is not None else ref.roce_pct
+                        item.sales_qtr_cr = item.sales_qtr_cr if item.sales_qtr_cr is not None else ref.sales_qtr_cr
+                        item.qtr_sales_var_pct = item.qtr_sales_var_pct if item.qtr_sales_var_pct is not None else ref.qtr_sales_var_pct
+                        item.np_qtr_cr = item.np_qtr_cr if item.np_qtr_cr is not None else ref.np_qtr_cr
+                        item.qtr_profit_var_pct = item.qtr_profit_var_pct if item.qtr_profit_var_pct is not None else ref.qtr_profit_var_pct
+                        item.div_yield_pct = item.div_yield_pct if item.div_yield_pct is not None else ref.div_yield_pct
+            except Exception:
+                pass
         return items
 
     def parse_uploaded_csv(self, file_obj: Any) -> list[UniverseStock]:

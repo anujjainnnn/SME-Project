@@ -66,22 +66,64 @@ def _hydrate_cached_bundles(client: ScreenerClient, universe: list[UniverseStock
                 pass
 
 
-def _universe_to_df(universe: list[UniverseStock]) -> pd.DataFrame:
+def _last_table_val(tbl: dict[str, Any], prefix: str) -> float | None:
+    target = prefix.lower()
+    for r in tbl.get("rows", []):
+        lbl = r.get("label", "").lower().replace("+", "").strip()
+        if lbl == target or lbl.startswith(target):
+            for v in reversed(r.get("values", [])):
+                if v is not None:
+                    return v
+    return None
+
+
+def _universe_to_df(
+    universe: list[UniverseStock],
+    bundles: dict[str, CompanyFullData] | None = None,
+) -> pd.DataFrame:
+    bundles = bundles or {}
     rows = []
     for u in universe:
+        b = bundles.get(u.symbol)
+        cmp_val = u.cmp
+        mcap_val = u.market_cap_cr
+        pe_val = u.pe
+        roce_val = u.roce_pct
+        sales_qtr = u.sales_qtr_cr
+        q_sales_var = u.qtr_sales_var_pct
+        np_qtr = u.np_qtr_cr
+        q_pat_var = u.qtr_profit_var_pct
+        name_val = u.name
+
+        if b:
+            f = b.fundamental
+            t = b.technical
+            name_val = b.name or name_val
+            cmp_val = t.cmp if t.cmp is not None else (f.cmp if f.cmp is not None else cmp_val)
+            mcap_val = f.market_cap_cr if f.market_cap_cr is not None else mcap_val
+            pe_val = f.pe if f.pe is not None else pe_val
+            roce_val = f.roce_pct if f.roce_pct is not None else roce_val
+            q_sales_var = f.latest_period_sales_yoy_pct if f.latest_period_sales_yoy_pct is not None else q_sales_var
+            q_pat_var = f.latest_period_pat_yoy_pct if f.latest_period_pat_yoy_pct is not None else q_pat_var
+            q_tbl = b.raw_tables.get("quarters", {})
+            if sales_qtr is None and q_tbl:
+                sales_qtr = _last_table_val(q_tbl, "Sales")
+            if np_qtr is None and q_tbl:
+                np_qtr = _last_table_val(q_tbl, "Net Profit")
+
         rows.append(
             {
                 "Symbol": u.symbol,
-                "Company": u.name,
+                "Company": name_val,
                 "Board": u.exchange_board,
-                "CMP (₹)": u.cmp,
-                "MCap (₹ Cr)": u.market_cap_cr,
-                "P/E": u.pe,
-                "ROCE %": u.roce_pct,
-                "Sales Qtr (₹ Cr)": u.sales_qtr_cr,
-                "Qtr Sales Var %": u.qtr_sales_var_pct,
-                "NP Qtr (₹ Cr)": u.np_qtr_cr,
-                "Qtr Profit Var %": u.qtr_profit_var_pct,
+                "CMP (₹)": cmp_val,
+                "MCap (₹ Cr)": mcap_val,
+                "P/E": pe_val,
+                "ROCE %": roce_val,
+                "Sales Qtr (₹ Cr)": sales_qtr,
+                "Qtr Sales Var %": q_sales_var,
+                "NP Qtr (₹ Cr)": np_qtr,
+                "Qtr Profit Var %": q_pat_var,
                 "Div Yld %": u.div_yield_pct,
                 "Screener": f"{BASE_URL}{u.url_path}",
             }
@@ -212,7 +254,19 @@ def render() -> None:
                     st.session_state["universe"] = uni
                     st.session_state["universe_label"] = f"Upload ({len(uni)})"
                     _hydrate_cached_bundles(client, uni)
-                    st.success(f"Loaded {len(uni)} stocks from file.")
+                    # Automatically fetch Screener data for uploaded stocks that aren't audited yet (up to 60)
+                    to_fetch = [u for u in uni if u.symbol not in st.session_state["scanned_bundles"]][:60]
+                    if to_fetch:
+                        pbar = st.progress(0.0, text="Fetching Screener data for uploaded stocks...")
+                        for idx, item in enumerate(to_fetch, start=1):
+                            pbar.progress(idx / len(to_fetch), text=f"Fetching {idx}/{len(to_fetch)}: {item.name} ({item.symbol})")
+                            try:
+                                b = scan_single_company(client, item, chart_days=365)
+                                st.session_state["scanned_bundles"][b.symbol] = b
+                            except Exception:
+                                pass
+                        pbar.empty()
+                    st.success(f"Loaded and enriched {len(uni)} stocks from file.")
             else:
                 prog = st.progress(0.0, text="Loading universe...")
                 uni = client.fetch_universe(
@@ -285,7 +339,8 @@ def render() -> None:
 
     universe: list[UniverseStock] = st.session_state["universe"]
     bundles: dict[str, CompanyFullData] = st.session_state["scanned_bundles"]
-    all_df = build_scan_dataframe(list(bundles.values()), funda_weight=funda_weight)
+    active_bundles = [bundles[u.symbol] for u in universe if u.symbol in bundles] if universe else list(bundles.values())
+    all_df = build_scan_dataframe(active_bundles, funda_weight=funda_weight)
     filtered_df = apply_scanner_filters(all_df, custom_preset)
 
     # Top KPI Strip
@@ -340,7 +395,7 @@ def render() -> None:
 
     # ---------------- TAB 1: FULL UNIVERSE (ALWAYS POPULATED!) ----------------
     with tab_uni:
-        uni_df = _universe_to_df(universe)
+        uni_df = _universe_to_df(universe, bundles)
         if uni_df.empty:
             st.info("No SME universe loaded yet. Click **Reload Universe** in the sidebar.")
         else:
