@@ -88,7 +88,7 @@ class ScreenerCache:
             )
             conn.commit()
 
-    def get(self, cache_key: str, max_age_hours: float) -> Any | None:
+    def get(self, cache_key: str, max_age_hours: float | None) -> Any | None:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT fetched_at, payload FROM kv_cache WHERE cache_key = ?",
@@ -96,9 +96,10 @@ class ScreenerCache:
             ).fetchone()
         if not row:
             return None
-        fetched_dt = datetime.fromisoformat(row[0])
-        if datetime.now(timezone.utc) - fetched_dt > timedelta(hours=max_age_hours):
-            return None
+        if max_age_hours is not None:
+            fetched_dt = datetime.fromisoformat(row[0])
+            if datetime.now(timezone.utc) - fetched_dt > timedelta(hours=max_age_hours):
+                return None
         return json.loads(row[1])
 
     def set(self, cache_key: str, category: str, payload: Any) -> None:
@@ -527,7 +528,7 @@ class ScreenerClient:
         }
 
     def fetch_company_page(
-        self, url_path: str, force_refresh: bool = False
+        self, url_path: str, force_refresh: bool = False, cache_only: bool = False
     ) -> dict[str, Any]:
         """Fetch & parse a Screener company page, falling back to standalone if consolidated is empty."""
         clean_path = url_path if url_path.startswith("/") else f"/{url_path}"
@@ -535,6 +536,8 @@ class ScreenerClient:
             clean_path += "/"
 
         cache_key = f"company::{clean_path}"
+        if cache_only:
+            return self.cache.get(cache_key, max_age_hours=None) or {}
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=12.0)
             if cached:
@@ -560,11 +563,14 @@ class ScreenerClient:
         screener_id: str,
         days: int = 365,
         force_refresh: bool = False,
+        cache_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch daily Price, 50 DMA, 200 DMA, Volume, and Delivery % from Screener chart API."""
         if not screener_id:
             return []
         cache_key = f"chart::{screener_id}::{days}"
+        if cache_only:
+            return self.cache.get(cache_key, max_age_hours=None) or []
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=4.0)
             if cached is not None:
@@ -616,11 +622,15 @@ class ScreenerClient:
         self,
         screener_id: str,
         force_refresh: bool = False,
+        cache_only: bool = False,
     ) -> float | None:
         """Fetch multi-year (10Y) weekly price series from Screener to determine All-Time High."""
         if not screener_id:
             return None
         cache_key = f"ath::{screener_id}"
+        if cache_only:
+            cached = self.cache.get(cache_key, max_age_hours=None)
+            return float(cached) if cached else None
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=12.0)
             if cached is not None:

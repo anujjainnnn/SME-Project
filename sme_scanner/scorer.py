@@ -32,19 +32,22 @@ def scan_single_company(
     item: UniverseStock,
     chart_days: int = 365,
     force_refresh: bool = False,
+    cache_only: bool = False,
 ) -> CompanyFullData:
     """Fetch Screener fundamentals + daily chart + ATH and run Techno-Funda analyzers."""
-    page_data = client.fetch_company_page(item.url_path, force_refresh=force_refresh)
+    page_data = client.fetch_company_page(
+        item.url_path, force_refresh=force_refresh, cache_only=cache_only
+    )
     screener_id = page_data.get("screener_id") or item.screener_id
     chart_records = client.fetch_chart_series(
-        screener_id, days=chart_days, force_refresh=force_refresh
+        screener_id, days=chart_days, force_refresh=force_refresh, cache_only=cache_only
     )
     funda = analyze_fundamentals(page_data)
     long_term_ath: float | None = None
     if screener_id and len(chart_records) >= 220:
         try:
             long_term_ath = client.fetch_ath_price(
-                screener_id, force_refresh=force_refresh
+                screener_id, force_refresh=force_refresh, cache_only=cache_only
             )
         except Exception:
             long_term_ath = None

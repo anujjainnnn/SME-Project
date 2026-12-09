@@ -29,7 +29,7 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _get_client() -> ScreenerClient:
+def _get_client(_ver: int = 2) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
@@ -78,18 +78,39 @@ def _load_active_universe(client: ScreenerClient) -> tuple[str, str, list[Univer
     return saved.get("source", "Both (NSE Emerge + BSE SME)"), saved.get("label", ""), items
 
 
+def _load_audited_symbols(client: ScreenerClient) -> set[str]:
+    saved = client.cache.get("audited_symbols_set", max_age_hours=None)
+    return {str(s) for s in saved} if isinstance(saved, list) else set()
+
+
+def _mark_audited_symbols(client: ScreenerClient, symbols: list[str] | set[str]) -> None:
+    if not symbols:
+        return
+    cur = _load_audited_symbols(client)
+    cur.update(str(s) for s in symbols if s)
+    client.cache.set("audited_symbols_set", "state", sorted(cur))
+
+
 def _hydrate_cached_bundles(client: ScreenerClient, universe: list[UniverseStock]) -> None:
-    """Load any companies already cached in SQLite into session_state so results show instantly."""
+    """Load audited companies from SQLite cache without hitting the network on page refresh."""
     bundles = st.session_state["scanned_bundles"]
+    audited_set = _load_audited_symbols(client)
     for item in universe:
         if item.symbol in bundles:
             continue
         clean_path = item.url_path if item.url_path.startswith("/") else f"/{item.url_path}"
         if not clean_path.endswith("/"):
             clean_path += "/"
-        if client.cache.get(f"company::{clean_path}", max_age_hours=24.0) is not None:
+        comp_cached = client.cache.get(f"company::{clean_path}", max_age_hours=None)
+        if comp_cached is None:
+            continue
+        sid = str(comp_cached.get("screener_id") or item.screener_id or "").strip()
+        has_chart = bool(sid and client.cache.get(f"chart::{sid}::365", max_age_hours=None) is not None)
+        if item.symbol in audited_set or has_chart:
             try:
-                bundles[item.symbol] = scan_single_company(client, item, force_refresh=False)
+                bundles[item.symbol] = scan_single_company(
+                    client, item, force_refresh=False, cache_only=True
+                )
             except Exception:
                 pass
 
@@ -274,6 +295,9 @@ def _prefilter_universe(
 def render() -> None:
     _init_state()
     client = _get_client()
+    if not hasattr(client, "get_cached_symbol_industry_map"):
+        st.cache_resource.clear()
+        client = _get_client()
     watchlist_store = _get_watchlist()
 
     st.markdown(
@@ -350,6 +374,7 @@ def render() -> None:
                             try:
                                 b = scan_single_company(client, item, chart_days=365)
                                 st.session_state["scanned_bundles"][b.symbol] = b
+                                _mark_audited_symbols(client, [b.symbol])
                             except Exception:
                                 pass
                         pbar.empty()
@@ -441,7 +466,7 @@ def render() -> None:
 
     # Prominent Quick Audit Bar right on the main canvas
     with st.container(border=True):
-        a1, a2, a3, a4, a5, a6 = st.columns([1.15, 0.95, 0.95, 0.9, 0.85, 1.45])
+        a1, a2, a3, a4, a5, a6 = st.columns([1.1, 0.85, 0.85, 0.8, 0.75, 2.05])
         pre_sort = a1.selectbox("Audit Priority", ["ROCE %", "Qtr Profit Growth %", "Qtr Sales Growth %", "Market Cap", "Default"])
         pre_roce = a2.number_input("Pre Min ROCE %", -100.0, 60.0, 12.0, 2.0)
         pre_mcap = a3.number_input("Pre Min MCap (Cr)", 0.0, 10000.0, 25.0, 25.0)
@@ -461,37 +486,69 @@ def render() -> None:
                 if pending_matches
                 else "All Matching SMEs Audited ✓"
             )
-            run_deep = st.button(
+            b_col1, b_col2 = st.columns([1.4, 1.0])
+            run_deep = b_col1.button(
                 btn_lbl,
                 type="primary",
                 disabled=len(target_batch) == 0,
                 width="stretch",
             )
+            refresh_audited = b_col2.button(
+                f"Refresh Audited ({len(active_bundles)})",
+                disabled=len(active_bundles) == 0,
+                width="stretch",
+                help="Re-fetch live prices and Screener data for already-audited stocks.",
+            )
         st.caption(
             f"Matching pre-filters: **{len(pre_matches)}** · Already audited: **{len(pre_matches) - len(pending_matches)}** · Remaining: **{len(pending_matches)}** "
-            "(each stock is cached immediately in SQLite so progress is saved across batches)."
+            "(audited stocks stay cached across refreshes until you click Refresh Audited)."
         )
+
+    if st.session_state.get("audit_warning"):
+        st.warning(st.session_state.pop("audit_warning"))
 
     if run_deep and target_batch:
         pbar = st.progress(0.0, text="Auditing SMEs on Screener.in...")
-        succeeded = 0
+        succeeded_syms: list[str] = []
         failed_syms: list[str] = []
         for idx, item in enumerate(target_batch, start=1):
             pbar.progress(idx / len(target_batch), text=f"Auditing {idx}/{len(target_batch)}: {item.name} ({item.symbol})")
             try:
                 b = scan_single_company(client, item, chart_days=365)
                 st.session_state["scanned_bundles"][b.symbol] = b
-                succeeded += 1
+                succeeded_syms.append(b.symbol)
+            except Exception:
+                failed_syms.append(item.symbol)
+        pbar.empty()
+        _mark_audited_symbols(client, succeeded_syms)
+        if failed_syms:
+            st.session_state["audit_warning"] = (
+                f"Audited {len(succeeded_syms)} SMEs; {len(failed_syms)} skipped due to Screener rate limit / fetch error "
+                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''}). Click Run Deep Audit again to retry skipped ones."
+            )
+        st.rerun()
+
+    if refresh_audited and active_bundles:
+        uni_by_sym = {u.symbol: u for u in universe}
+        refresh_items = [uni_by_sym[b.symbol] for b in active_bundles if b.symbol in uni_by_sym]
+        pbar = st.progress(0.0, text="Refreshing audited SMEs from Screener.in...")
+        refreshed = 0
+        failed_syms: list[str] = []
+        for idx, item in enumerate(refresh_items, start=1):
+            pbar.progress(idx / len(refresh_items), text=f"Refreshing {idx}/{len(refresh_items)}: {item.name} ({item.symbol})")
+            try:
+                b = scan_single_company(client, item, chart_days=365, force_refresh=True)
+                st.session_state["scanned_bundles"][b.symbol] = b
+                refreshed += 1
             except Exception:
                 failed_syms.append(item.symbol)
         pbar.empty()
         if failed_syms:
-            st.warning(
-                f"Audited {succeeded} SMEs; {len(failed_syms)} skipped due to Screener rate limit / fetch error "
-                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''}). Click Run Deep Audit again to retry skipped ones."
+            st.session_state["audit_warning"] = (
+                f"Refreshed {refreshed} SMEs; {len(failed_syms)} failed due to Screener rate limit "
+                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''})."
             )
-        else:
-            st.rerun()
+        st.rerun()
 
     tab_uni, tab_lead, tab_ind, tab_matrix, tab_deep, tab_wl = st.tabs(
         [
