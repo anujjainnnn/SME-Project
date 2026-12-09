@@ -8,8 +8,6 @@ from typing import Any
 
 import pandas as pd
 import plotly.express as px
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import streamlit as st
 
 from sme_scanner.models import (
@@ -25,7 +23,7 @@ from sme_scanner.scorer import (
     scan_single_company,
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
-from sme_scanner.technical import compute_technical_dataframe
+from views.company_dossier import render_screener_dossier
 
 
 @st.cache_resource
@@ -97,21 +95,6 @@ def _to_excel_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def _table_dict_to_df(tbl: dict[str, Any]) -> pd.DataFrame:
-    cols = tbl.get("columns", [])
-    rows = tbl.get("rows", [])
-    if not rows:
-        return pd.DataFrame()
-    records = []
-    for r in rows:
-        vals = r.get("raw_values") or r.get("values") or []
-        row_dict = {"Metric": r.get("label", "")}
-        for i, col_name in enumerate(cols):
-            row_dict[col_name] = vals[i] if i < len(vals) else ""
-        records.append(row_dict)
-    return pd.DataFrame(records)
-
-
 def _prefilter_universe(
     universe: list[UniverseStock],
     min_mcap: float,
@@ -144,101 +127,6 @@ def _prefilter_universe(
     if sort_by != "Default":
         filtered.sort(key=_sort_key, reverse=True)
     return filtered
-
-
-def _render_price_chart(bundle: CompanyFullData) -> None:
-    df = compute_technical_dataframe(bundle.chart_df_records)
-    if df.empty:
-        st.info("No daily price chart data returned by Screener.in for this company.")
-        return
-
-    fig = make_subplots(
-        rows=3,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.05,
-        row_heights=[0.54, 0.24, 0.22],
-        specs=[[{"secondary_y": False}], [{"secondary_y": True}], [{"secondary_y": False}]],
-        subplot_titles=(
-            f"{bundle.name} ({bundle.symbol}) — Price & DEMA/DMA",
-            "Volume & Delivery %",
-            "RSI (14)",
-        ),
-    )
-
-    fig.add_trace(go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2)), row=1, col=1)
-    if df["dema20"].notna().any():
-        fig.add_trace(go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6)), row=1, col=1)
-    if df["dema200"].notna().any():
-        fig.add_trace(go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash")), row=1, col=1)
-    if df["dma50"].notna().any():
-        fig.add_trace(go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.1, dash="dot")), row=1, col=1)
-    if bundle.technical.ath_high:
-        fig.add_hline(y=bundle.technical.ath_high, line_dash="dot", line_color="#94A3B8", annotation_text=f"ATH ₹{bundle.technical.ath_high}", row=1, col=1)
-
-    fig.add_trace(go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.35)"), row=2, col=1, secondary_y=False)
-    if df["delivery_pct"].notna().any():
-        fig.add_trace(go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.5)), row=2, col=1, secondary_y=True)
-        fig.update_yaxes(title_text="Deliv %", range=[0, 105], row=2, col=1, secondary_y=True)
-
-    if df["rsi_14"].notna().any():
-        fig.add_trace(go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=1.7)), row=3, col=1)
-        fig.add_hline(y=70, line_dash="dash", line_color="rgba(220,38,38,0.45)", row=3, col=1)
-        fig.add_hline(y=40, line_dash="dash", line_color="rgba(15,118,110,0.45)", row=3, col=1)
-
-    fig.update_layout(
-        template="plotly_white",
-        height=600,
-        margin=dict(l=20, r=20, t=40, b=20),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        hovermode="x unified",
-    )
-    st.plotly_chart(fig, width="stretch")
-
-
-def _render_financial_charts(bundle: CompanyFullData) -> None:
-    pl = bundle.raw_tables.get("profit-loss", {})
-    cf = bundle.raw_tables.get("cash-flow", {})
-    rat = bundle.raw_tables.get("ratios", {})
-    col1, col2 = st.columns(2)
-
-    with col1:
-        pl_cols = pl.get("columns", [])
-        sales_row = next((r for r in pl.get("rows", []) if r["label"].lower().startswith("sales") and "growth" not in r["label"].lower()), None)
-        pat_row = next((r for r in pl.get("rows", []) if r["label"].lower().startswith("net profit")), None)
-        opm_row = next((r for r in pl.get("rows", []) if r["label"].lower().startswith("opm")), None)
-        if pl_cols and sales_row and pat_row:
-            fig_pl = make_subplots(specs=[[{"secondary_y": True}]])
-            fig_pl.add_trace(go.Bar(x=pl_cols, y=sales_row["values"], name="Sales (₹ Cr)", marker_color="#14213D"), secondary_y=False)
-            fig_pl.add_trace(go.Bar(x=pl_cols, y=pat_row["values"], name="Net Profit (₹ Cr)", marker_color="#0F766E"), secondary_y=False)
-            if opm_row:
-                fig_pl.add_trace(go.Scatter(x=pl_cols, y=opm_row["values"], name="OPM %", line=dict(color="#B89348", width=2.4)), secondary_y=True)
-            fig_pl.update_layout(template="plotly_white", title="Revenue, Net Profit & OPM %", barmode="group", height=330, margin=dict(l=20, r=20, t=40, b=20), legend=dict(orientation="h", y=-0.22))
-            st.plotly_chart(fig_pl, width="stretch")
-
-    with col2:
-        cf_cols = cf.get("columns", [])
-        cfo_row = next((r for r in cf.get("rows", []) if r["label"].lower().startswith("cash from operating")), None)
-        fcf_row = next((r for r in cf.get("rows", []) if r["label"].lower().startswith("free cash flow")), None)
-        if cf_cols and cfo_row:
-            fig_cf = go.Figure()
-            fig_cf.add_trace(go.Bar(x=cf_cols, y=cfo_row["values"], name="Operating Cash Flow (₹ Cr)", marker_color="#14213D"))
-            if fcf_row:
-                fig_cf.add_trace(go.Bar(x=cf_cols, y=fcf_row["values"], name="Free Cash Flow (₹ Cr)", marker_color="#B89348"))
-            fig_cf.update_layout(template="plotly_white", title="Operating vs Free Cash Flow", barmode="group", height=330, margin=dict(l=20, r=20, t=40, b=20), legend=dict(orientation="h", y=-0.22))
-            st.plotly_chart(fig_cf, width="stretch")
-
-    rat_cols = rat.get("columns", [])
-    deb_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("debtor days")), None)
-    wc_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("working capital")), None)
-    if rat_cols and (deb_row or wc_row):
-        fig_wc = go.Figure()
-        if deb_row:
-            fig_wc.add_trace(go.Scatter(x=rat_cols, y=deb_row["values"], mode="lines+markers", name="Debtor Days", line=dict(color="#14213D")))
-        if wc_row:
-            fig_wc.add_trace(go.Scatter(x=rat_cols, y=wc_row["values"], mode="lines+markers", name="Working Capital Days", line=dict(color="#B89348")))
-        fig_wc.update_layout(template="plotly_white", title="Working Capital Efficiency (Days)", height=280, margin=dict(l=20, r=20, t=40, b=20), legend=dict(orientation="h", y=-0.25))
-        st.plotly_chart(fig_wc, width="stretch")
 
 
 def render() -> None:
@@ -437,24 +325,34 @@ def render() -> None:
                 u_view = u_view[u_view["ROCE %"].fillna(-999) >= u_min_roce]
 
             u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
-            st.dataframe(
+            st.caption("Click any row below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
+            u_event = st.dataframe(
                 u_view,
                 width="stretch",
-                height=460,
+                height=420,
                 hide_index=True,
+                key="uni_table_select",
+                on_select="rerun",
+                selection_mode="single-row",
                 column_config={"Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗")},
             )
 
-            ua1, ua2 = st.columns([1.4, 2.6])
-            if not u_view.empty:
-                quick_sym = ua1.selectbox("Inspect any SME from Universe", u_view["Symbol"].tolist())
-                if ua2.button("Fetch & Open in Deep-Dive", type="primary"):
-                    match_u = next(x for x in universe if x.symbol == quick_sym)
-                    with st.spinner(f"Fetching {match_u.name} from Screener.in..."):
-                        b = scan_single_company(client, match_u)
-                        st.session_state["scanned_bundles"][b.symbol] = b
-                        st.session_state["selected_symbol"] = b.symbol
-                        st.toast(f"Loaded {b.symbol} — switch to the Company Deep-Dive tab.")
+            sel_rows = u_event.selection.rows if u_event and hasattr(u_event, "selection") else []
+            if sel_rows:
+                clicked_sym = u_view.iloc[sel_rows[0]]["Symbol"]
+                match_u = next((x for x in universe if x.symbol == clicked_sym), None)
+                if match_u:
+                    if clicked_sym not in st.session_state["scanned_bundles"]:
+                        with st.spinner(f"Loading full Screener data for {match_u.name}..."):
+                            st.session_state["scanned_bundles"][clicked_sym] = scan_single_company(client, match_u)
+                    st.session_state["selected_symbol"] = clicked_sym
+                    render_screener_dossier(
+                        client=client,
+                        bundle=st.session_state["scanned_bundles"][clicked_sym],
+                        funda_weight=funda_weight,
+                        watchlist_store=watchlist_store,
+                        key_prefix="uni_dos",
+                    )
 
     # ---------------- TAB 2: TECHNO-FUNDA PASSING ----------------
     with tab_lead:
@@ -478,29 +376,36 @@ def render() -> None:
                     "From 52W High %", "From ATH %", "Deliv 20D %", "Turnover 20D (₹L)",
                     "Red Flags", "Screener URL",
                 ]
-                st.dataframe(
+                st.caption("Click any row to open its full Screener dossier below.")
+                l_event = st.dataframe(
                     view_df[display_cols],
                     width="stretch",
-                    height=460,
+                    height=420,
                     hide_index=True,
+                    key="lead_table_select",
+                    on_select="rerun",
+                    selection_mode="single-row",
                     column_config={
                         "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
                         "Techno-Funda": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
                     },
                 )
-                ex1, ex2, ex3 = st.columns([1, 1, 2])
+                ex1, ex2 = st.columns([1, 1])
                 ex1.download_button("Download CSV", data=view_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
                 ex2.download_button("Download Excel", data=_to_excel_bytes(view_df), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
-                with ex3:
-                    pick_sym = st.selectbox("Select Stock", view_df["Symbol"].tolist(), label_visibility="collapsed")
-                    b1, b2 = st.columns(2)
-                    if b1.button("Open Deep-Dive", width="stretch"):
-                        st.session_state["selected_symbol"] = pick_sym
-                        st.toast(f"Selected {pick_sym} in Company Deep-Dive.")
-                    if b2.button("Save Watchlist", width="stretch"):
-                        row_d = view_df[view_df["Symbol"] == pick_sym].iloc[0].to_dict()
-                        watchlist_store.upsert({"symbol": pick_sym, "name": row_d["Company"], "url_path": bundles[pick_sym].url_path, "board": row_d["Board"], "added_at": datetime.now().strftime("%Y-%m-%d %H:%M"), "note": ""})
-                        st.toast(f"Saved {pick_sym} to Watchlist.")
+
+                l_rows = l_event.selection.rows if l_event and hasattr(l_event, "selection") else []
+                if l_rows:
+                    clicked_sym = view_df.iloc[l_rows[0]]["Symbol"]
+                    if clicked_sym in bundles:
+                        st.session_state["selected_symbol"] = clicked_sym
+                        render_screener_dossier(
+                            client=client,
+                            bundle=bundles[clicked_sym],
+                            funda_weight=funda_weight,
+                            watchlist_store=watchlist_store,
+                            key_prefix="lead_dos",
+                        )
 
     # ---------------- TAB 3: MATRIX ----------------
     with tab_matrix:
@@ -548,54 +453,19 @@ def render() -> None:
                     bundles = st.session_state["scanned_bundles"]
 
         if not bundles:
-            st.info("Select any SME from the **All SMEs** tab or search above to open its full analysis.")
+            st.info("Click any row in **All SMEs** or search above to open a full Screener-style dossier.")
         else:
             sym_list = sorted(bundles.keys())
             default_idx = sym_list.index(st.session_state["selected_symbol"]) if st.session_state.get("selected_symbol") in sym_list else 0
             active_sym = st.selectbox("Company", sym_list, index=default_idx)
             st.session_state["selected_symbol"] = active_sym
-            b = bundles[active_sym]
-            f = b.fundamental
-            t = b.technical
-            tf = round(f.fundamental_score * funda_weight + t.technical_score * (1 - funda_weight), 1)
-
-            st.markdown(f"### {b.name} (`{b.symbol}`)")
-            st.caption(f"{b.exchange_board} · {f.sector or '-'} / {f.industry or '-'} · [Open on Screener.in ↗]({BASE_URL}{b.url_path})")
-
-            m1, m2, m3, m4, m5, m6 = st.columns(6)
-            m1.metric("Techno-Funda", f"{tf}/100")
-            m2.metric("Fundamental", f"{f.fundamental_score}/100")
-            m3.metric("Technical", f"{t.technical_score}/100")
-            m4.metric("CMP / MCap", f"₹{t.cmp or f.cmp or '-'} / ₹{f.market_cap_cr or '-'} Cr")
-            m5.metric("ROCE / ROE", f"{f.roce_pct or '-'}% / {f.roe_pct or '-'}%")
-            m6.metric("Setup", t.setup_label)
-
-            fl1, fl2 = st.columns(2)
-            with fl1:
-                st.markdown("**Strengths & Technical Signals**")
-                for gf in f.green_flags:
-                    st.markdown(f'<div class="flag-green">{gf}</div>', unsafe_allow_html=True)
-                for sig in t.signals:
-                    st.markdown(f'<div class="flag-green">{sig}</div>', unsafe_allow_html=True)
-            with fl2:
-                st.markdown("**SME Red Flags & Screener Cons**")
-                for rf in f.red_flags:
-                    st.markdown(f'<div class="flag-red">{rf}</div>', unsafe_allow_html=True)
-                for con in f.cons[:4]:
-                    st.markdown(f'<div class="flag-red">{con}</div>', unsafe_allow_html=True)
-
-            _render_price_chart(b)
-            _render_financial_charts(b)
-
-            with st.expander("Raw Screener Financial Tables"):
-                t_tabs = st.tabs(["Quarters", "Profit & Loss", "Balance Sheet", "Cash Flow", "Ratios", "Shareholding"])
-                for sub_tab, key in zip(t_tabs, ["quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios", "shareholding"]):
-                    with sub_tab:
-                        tdf = _table_dict_to_df(b.raw_tables.get(key, {}))
-                        if tdf.empty:
-                            st.caption("No data available.")
-                        else:
-                            st.dataframe(tdf, width="stretch", hide_index=True)
+            render_screener_dossier(
+                client=client,
+                bundle=bundles[active_sym],
+                funda_weight=funda_weight,
+                watchlist_store=watchlist_store,
+                key_prefix="deep_dos",
+            )
 
     # ---------------- TAB 5: WATCHLIST ----------------
     with tab_wl:

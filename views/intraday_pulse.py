@@ -14,7 +14,10 @@ from sme_scanner.canslim_intraday import (
     evaluate_canslim_audit,
     fetch_live_intraday_sme,
 )
+from sme_scanner.models import UniverseStock
+from sme_scanner.scorer import WatchlistStore, scan_single_company
 from sme_scanner.screener_client import ScreenerClient
+from views.company_dossier import render_screener_dossier
 
 
 @st.cache_resource
@@ -132,17 +135,28 @@ def render() -> None:
                 "Gap %", "Day Range %", "Turnover (₹L)", "Volume", "52W High",
                 "From 52W High %", "30D Ret %", "365D Ret %", "Screener URL",
             ]
-            st.dataframe(
+            st.caption("Click any row below to open its full Screener-style dossier.")
+            i_event = st.dataframe(
                 show_df[cols_order],
                 width="stretch",
                 height=420,
                 hide_index=True,
+                key="intra_table_select",
+                on_select="rerun",
+                selection_mode="single-row",
                 column_config={
                     "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
                     "Intraday Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
                     "Day Range %": st.column_config.ProgressColumn("Day Range", min_value=0, max_value=100, format="%.0f%%"),
                 },
             )
+            i_sel = i_event.selection.rows if i_event and hasattr(i_event, "selection") else []
+            if i_sel:
+                c_sym = show_df.iloc[i_sel[0]]["Symbol"]
+                u_item = UniverseStock(screener_id="", symbol=c_sym, name=c_sym, url_path=f"/company/{c_sym}/consolidated/", exchange_board="NSE-SME")
+                with st.spinner(f"Loading Screener dossier for {c_sym}..."):
+                    b = scan_single_company(client, u_item)
+                render_screener_dossier(client=client, bundle=b, watchlist_store=WatchlistStore(), key_prefix="intra_dos")
             st.download_button("Download Intraday CSV", data=show_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_intraday_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
 
             plot_intra = show_df.head(60).copy()

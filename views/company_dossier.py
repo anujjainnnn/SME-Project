@@ -1,0 +1,356 @@
+"""Reusable Screener-style full company dossier component for row-click inspection."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
+
+from sme_scanner.models import CompanyFullData
+from sme_scanner.research_pipeline import fetch_research_context
+from sme_scanner.scorer import WatchlistStore
+from sme_scanner.screener_client import BASE_URL, ScreenerClient
+from sme_scanner.technical import compute_technical_dataframe
+
+
+def _table_dict_to_df(tbl: dict[str, Any]) -> pd.DataFrame:
+    cols = tbl.get("columns", [])
+    rows = tbl.get("rows", [])
+    if not rows:
+        return pd.DataFrame()
+    records = []
+    for r in rows:
+        vals = r.get("raw_values") or r.get("values") or []
+        row_dict = {"Metric": r.get("label", "")}
+        for i, col_name in enumerate(cols):
+            row_dict[col_name] = vals[i] if i < len(vals) else ""
+        records.append(row_dict)
+    return pd.DataFrame(records)
+
+
+def render_price_chart(bundle: CompanyFullData) -> None:
+    df = compute_technical_dataframe(bundle.chart_df_records)
+    if df.empty:
+        st.info("No daily price chart data returned by Screener.in for this company.")
+        return
+
+    fig = make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.05,
+        row_heights=[0.54, 0.24, 0.22],
+        specs=[[{"secondary_y": False}], [{"secondary_y": True}], [{"secondary_y": False}]],
+        subplot_titles=(
+            f"{bundle.name} ({bundle.symbol}) — Price, 20 DEMA & 200 DEMA",
+            "Volume & Delivery %",
+            "RSI (14)",
+        ),
+    )
+
+    fig.add_trace(
+        go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2)),
+        row=1,
+        col=1,
+    )
+    if df["dema20"].notna().any():
+        fig.add_trace(
+            go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6)),
+            row=1,
+            col=1,
+        )
+    if df["dema200"].notna().any():
+        fig.add_trace(
+            go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash")),
+            row=1,
+            col=1,
+        )
+    if df["dma50"].notna().any():
+        fig.add_trace(
+            go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.1, dash="dot")),
+            row=1,
+            col=1,
+        )
+    if bundle.technical.ath_high:
+        fig.add_hline(
+            y=bundle.technical.ath_high,
+            line_dash="dot",
+            line_color="#94A3B8",
+            annotation_text=f"ATH ₹{bundle.technical.ath_high}",
+            row=1,
+            col=1,
+        )
+
+    fig.add_trace(
+        go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.35)"),
+        row=2,
+        col=1,
+        secondary_y=False,
+    )
+    if df["delivery_pct"].notna().any():
+        fig.add_trace(
+            go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.5)),
+            row=2,
+            col=1,
+            secondary_y=True,
+        )
+        fig.update_yaxes(title_text="Deliv %", range=[0, 105], row=2, col=1, secondary_y=True)
+
+    if df["rsi_14"].notna().any():
+        fig.add_trace(
+            go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=1.7)),
+            row=3,
+            col=1,
+        )
+        fig.add_hline(y=70, line_dash="dash", line_color="rgba(220,38,38,0.45)", row=3, col=1)
+        fig.add_hline(y=40, line_dash="dash", line_color="rgba(15,118,110,0.45)", row=3, col=1)
+
+    fig.update_layout(
+        template="plotly_white",
+        height=560,
+        margin=dict(l=20, r=20, t=40, b=20),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        hovermode="x unified",
+    )
+    st.plotly_chart(fig, width="stretch")
+
+
+def render_financial_charts(bundle: CompanyFullData) -> None:
+    pl = bundle.raw_tables.get("profit-loss", {})
+    cf = bundle.raw_tables.get("cash-flow", {})
+    rat = bundle.raw_tables.get("ratios", {})
+    col1, col2 = st.columns(2)
+
+    with col1:
+        pl_cols = pl.get("columns", [])
+        sales_row = next(
+            (r for r in pl.get("rows", []) if r["label"].lower().startswith("sales") and "growth" not in r["label"].lower()),
+            None,
+        )
+        pat_row = next((r for r in pl.get("rows", []) if r["label"].lower().startswith("net profit")), None)
+        opm_row = next((r for r in pl.get("rows", []) if r["label"].lower().startswith("opm")), None)
+        if pl_cols and sales_row and pat_row:
+            fig_pl = make_subplots(specs=[[{"secondary_y": True}]])
+            fig_pl.add_trace(go.Bar(x=pl_cols, y=sales_row["values"], name="Sales (₹ Cr)", marker_color="#14213D"), secondary_y=False)
+            fig_pl.add_trace(go.Bar(x=pl_cols, y=pat_row["values"], name="Net Profit (₹ Cr)", marker_color="#0F766E"), secondary_y=False)
+            if opm_row:
+                fig_pl.add_trace(go.Scatter(x=pl_cols, y=opm_row["values"], name="OPM %", line=dict(color="#B89348", width=2.4)), secondary_y=True)
+            fig_pl.update_layout(
+                template="plotly_white",
+                title="Revenue, Net Profit & OPM %",
+                barmode="group",
+                height=320,
+                margin=dict(l=20, r=20, t=40, b=20),
+                legend=dict(orientation="h", y=-0.22),
+            )
+            st.plotly_chart(fig_pl, width="stretch")
+
+    with col2:
+        cf_cols = cf.get("columns", [])
+        cfo_row = next((r for r in cf.get("rows", []) if r["label"].lower().startswith("cash from operating")), None)
+        fcf_row = next((r for r in cf.get("rows", []) if r["label"].lower().startswith("free cash flow")), None)
+        if cf_cols and cfo_row:
+            fig_cf = go.Figure()
+            fig_cf.add_trace(go.Bar(x=cf_cols, y=cfo_row["values"], name="Operating Cash Flow (₹ Cr)", marker_color="#14213D"))
+            if fcf_row:
+                fig_cf.add_trace(go.Bar(x=cf_cols, y=fcf_row["values"], name="Free Cash Flow (₹ Cr)", marker_color="#B89348"))
+            fig_cf.update_layout(
+                template="plotly_white",
+                title="Operating vs Free Cash Flow",
+                barmode="group",
+                height=320,
+                margin=dict(l=20, r=20, t=40, b=20),
+                legend=dict(orientation="h", y=-0.22),
+            )
+            st.plotly_chart(fig_cf, width="stretch")
+
+    rat_cols = rat.get("columns", [])
+    deb_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("debtor days")), None)
+    wc_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("working capital")), None)
+    if rat_cols and (deb_row or wc_row):
+        fig_wc = go.Figure()
+        if deb_row:
+            fig_wc.add_trace(go.Scatter(x=rat_cols, y=deb_row["values"], mode="lines+markers", name="Debtor Days", line=dict(color="#14213D")))
+        if wc_row:
+            fig_wc.add_trace(go.Scatter(x=rat_cols, y=wc_row["values"], mode="lines+markers", name="Working Capital Days", line=dict(color="#B89348")))
+        fig_wc.update_layout(
+            template="plotly_white",
+            title="Working Capital Efficiency (Days)",
+            height=270,
+            margin=dict(l=20, r=20, t=40, b=20),
+            legend=dict(orientation="h", y=-0.25),
+        )
+        st.plotly_chart(fig_wc, width="stretch")
+
+
+def render_screener_dossier(
+    client: ScreenerClient,
+    bundle: CompanyFullData,
+    funda_weight: float = 0.55,
+    watchlist_store: WatchlistStore | None = None,
+    key_prefix: str = "dos",
+) -> None:
+    """Render a complete Screener.in-style company dossier (ratios, chart, pros/cons, financials, peers, concalls)."""
+    f = bundle.fundamental
+    t = bundle.technical
+    tf = round(f.fundamental_score * funda_weight + t.technical_score * (1.0 - funda_weight), 1)
+
+    with st.container(border=True):
+        # Header Bar
+        h1, h2, h3 = st.columns([3.2, 1, 1])
+        with h1:
+            st.markdown(f"## {bundle.name} (`{bundle.symbol}`)")
+            st.caption(
+                f"{bundle.exchange_board} ({f.exchange_tag or 'SME'}) · "
+                f"Sector: **{f.sector or '—'}** / {f.industry or '—'} · "
+                f"[Open on Screener.in ↗]({BASE_URL}{bundle.url_path})"
+            )
+        with h2:
+            if watchlist_store and st.button("Save to Watchlist", key=f"{key_prefix}_wl_{bundle.symbol}", width="stretch"):
+                watchlist_store.upsert(
+                    {
+                        "symbol": bundle.symbol,
+                        "name": bundle.name,
+                        "url_path": bundle.url_path,
+                        "board": bundle.exchange_board,
+                        "added_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "note": "",
+                    }
+                )
+                st.toast(f"Saved {bundle.symbol} to Watchlist.")
+        with h3:
+            st.link_button("Screener Page ↗", f"{BASE_URL}{bundle.url_path}", width="stretch")
+
+        # Screener-style Top Ratios Grid (2 rows x 6 metrics)
+        r1 = st.columns(6)
+        r1[0].metric("Market Cap", f"₹{f.market_cap_cr:,.0f} Cr" if f.market_cap_cr else "—")
+        r1[1].metric("Current Price", f"₹{t.cmp or f.cmp or '—'}")
+        r1[2].metric("52W High / Low", f"₹{t.high_52w or f.high_52w or '—'} / ₹{t.low_52w or f.low_52w or '—'}")
+        r1[3].metric("Stock P/E · PEG", f"{f.pe or '—'} · {f.peg or '—'}")
+        r1[4].metric("Book Value · P/B", f"₹{f.book_value or '—'} · {f.pb or '—'}")
+        r1[5].metric("ROCE / ROE", f"{f.roce_pct or '—'}% / {f.roe_pct or '—'}%")
+
+        r2 = st.columns(6)
+        cfo_pat = f.cfo_to_pat_3y if f.cfo_to_pat_3y is not None else f.cfo_to_pat_latest
+        r2[0].metric("Techno-Funda Score", f"{tf}/100", f"F:{f.fundamental_score} | T:{t.technical_score}")
+        r2[1].metric("Debt / Equity", f"{f.debt_to_equity}x" if f.debt_to_equity is not None else "—")
+        r2[2].metric("CFO / PAT (3Y)", f"{cfo_pat}x" if cfo_pat is not None else "—")
+        r2[3].metric("Promoter Holding", f"{f.promoter_holding_pct or '—'}%", f"{f.promoter_change_pct:+.2f}%" if f.promoter_change_pct is not None else None)
+        r2[4].metric("vs 20 / 200 DEMA", f"{t.pct_above_dema20 or '—'}% / {t.pct_above_dema200 if t.pct_above_dema200 is not None else 'N/A'}%")
+        r2[5].metric("RSI (14) · From ATH", f"{t.rsi_14 or '—'} · {t.pct_from_ath or '—'}%")
+
+        # Screener Growth Ranges (cached page read)
+        try:
+            cached_page = client.fetch_company_page(bundle.url_path, force_refresh=False)
+            ranges = cached_page.get("ranges", {})
+        except Exception:
+            ranges = {}
+
+        if ranges:
+            g_cols = st.columns(4)
+            for idx, title in enumerate(["Compounded Sales Growth", "Compounded Profit Growth", "Stock Price CAGR", "Return on Equity"]):
+                vals = ranges.get(title, {})
+                with g_cols[idx], st.container(border=True):
+                    st.caption(f"**{title}**")
+                    for k, v in vals.items():
+                        st.write(f"{k}: **{f'{v}%' if v is not None else '—'}**")
+
+        # Chart + Pros/Cons + Financials + Peers + Concalls Tabs
+        d_tabs = st.tabs(
+            [
+                "Price & Technical Chart",
+                "Pros, Cons & Red Flags",
+                "Quarters / Half-Yearly",
+                "Profit & Loss",
+                "Balance Sheet",
+                "Cash Flow",
+                "Ratios & Working Capital",
+                "Shareholding",
+                "Peers",
+                "Concalls & Documents",
+            ]
+        )
+
+        with d_tabs[0]:
+            render_price_chart(bundle)
+
+        with d_tabs[1]:
+            fl1, fl2 = st.columns(2)
+            with fl1:
+                st.markdown("**Strengths & Screener Pros**")
+                for gf in f.green_flags:
+                    st.markdown(f'<div class="flag-green">{gf}</div>', unsafe_allow_html=True)
+                for p in f.pros:
+                    st.markdown(f'<div class="flag-green">Screener: {p}</div>', unsafe_allow_html=True)
+                for sig in t.signals:
+                    st.markdown(f'<div class="flag-green">Technical: {sig}</div>', unsafe_allow_html=True)
+                if not f.green_flags and not f.pros and not t.signals:
+                    st.caption("No notable pros triggered.")
+            with fl2:
+                st.markdown("**SME Red Flags & Screener Cons**")
+                for rf in f.red_flags:
+                    st.markdown(f'<div class="flag-red">{rf}</div>', unsafe_allow_html=True)
+                for c in f.cons:
+                    st.markdown(f'<div class="flag-red">Screener: {c}</div>', unsafe_allow_html=True)
+                if not f.red_flags and not f.cons:
+                    st.markdown('<div class="flag-green">Zero SME Red Flags detected.</div>', unsafe_allow_html=True)
+
+        with d_tabs[2]:
+            qdf = _table_dict_to_df(bundle.raw_tables.get("quarters", {}))
+            st.dataframe(qdf, width="stretch", hide_index=True) if not qdf.empty else st.caption("No quarterly/half-yearly data.")
+
+        with d_tabs[3]:
+            render_financial_charts(bundle)
+            pldf = _table_dict_to_df(bundle.raw_tables.get("profit-loss", {}))
+            st.dataframe(pldf, width="stretch", hide_index=True) if not pldf.empty else st.caption("No P&L data.")
+
+        with d_tabs[4]:
+            bsdf = _table_dict_to_df(bundle.raw_tables.get("balance-sheet", {}))
+            st.dataframe(bsdf, width="stretch", hide_index=True) if not bsdf.empty else st.caption("No Balance Sheet data.")
+
+        with d_tabs[5]:
+            cfdf = _table_dict_to_df(bundle.raw_tables.get("cash-flow", {}))
+            st.dataframe(cfdf, width="stretch", hide_index=True) if not cfdf.empty else st.caption("No Cash Flow data.")
+
+        with d_tabs[6]:
+            ratdf = _table_dict_to_df(bundle.raw_tables.get("ratios", {}))
+            st.dataframe(ratdf, width="stretch", hide_index=True) if not ratdf.empty else st.caption("No Ratios data.")
+
+        with d_tabs[7]:
+            shpdf = _table_dict_to_df(bundle.raw_tables.get("shareholding", {}))
+            st.dataframe(shpdf, width="stretch", hide_index=True) if not shpdf.empty else st.caption("No Shareholding data.")
+
+        with d_tabs[8]:
+            ctx = fetch_research_context(client, bundle.url_path)
+            peers_df = pd.DataFrame(ctx.get("peers", []))
+            if peers_df.empty:
+                st.caption("No listed industry peer table available.")
+            else:
+                st.dataframe(
+                    peers_df,
+                    width="stretch",
+                    hide_index=True,
+                    column_config={"Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗")},
+                )
+
+        with d_tabs[9]:
+            ctx = fetch_research_context(client, bundle.url_path)
+            docs = ctx.get("docs", {})
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                st.markdown("**Concalls & PPTs**")
+                for item in docs.get("concalls", [])[:10]:
+                    st.markdown(f"- [{item['label']}]({item['url']}) — *{item['context'][:60]}*")
+            with c2:
+                st.markdown("**Annual Reports & DRHP**")
+                for item in docs.get("annual_reports", [])[:6]:
+                    st.markdown(f"- [{item['label']}]({item['url']})")
+            with c3:
+                st.markdown("**Announcements**")
+                for item in docs.get("announcements", [])[:8]:
+                    st.markdown(f"- [{item['label'][:80]}]({item['url']})")
