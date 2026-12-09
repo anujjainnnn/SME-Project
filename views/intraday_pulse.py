@@ -16,7 +16,11 @@ from sme_scanner.canslim_intraday import (
     fetch_live_intraday_sme,
 )
 from sme_scanner.models import UniverseStock
-from sme_scanner.scorer import WatchlistStore, scan_single_company
+from sme_scanner.scorer import (
+    WatchlistStore,
+    build_tradingview_watchlist_text,
+    scan_single_company,
+)
 from sme_scanner.screener_client import ScreenerClient
 from views.company_dossier import render_screener_dossier, show_clean_chart
 from views.fixed_table import render_fixed_clickable_table
@@ -163,7 +167,18 @@ def render() -> None:
                 with st.spinner(f"Loading Screener dossier for {c_sym}..."):
                     b = scan_single_company(client, u_item)
                 render_screener_dossier(client=client, bundle=b, watchlist_store=WatchlistStore(), key_prefix="intra_dos")
-            st.download_button("Download Intraday CSV", data=show_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_intraday_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv")
+            dl1, dl2 = st.columns([1, 1])
+            dl1.download_button("Download Intraday CSV", data=show_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_intraday_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv", width="stretch")
+            tv_intra_txt = build_tradingview_watchlist_text(show_df, default_board="NSE-SME")
+            dl2.download_button(
+                "Download TradingView (.txt)",
+                data=tv_intra_txt.encode("utf-8"),
+                file_name=f"sme_intraday_tradingview_{datetime.now().strftime('%Y%m%d_%H%M')}.txt",
+                mime="text/plain",
+                disabled=not tv_intra_txt,
+                key="dl_tv_intra",
+                width="stretch",
+            )
 
             plot_intra = show_df.head(60).copy()
             plot_intra["PlotSize"] = plot_intra["Turnover (₹L)"].fillna(10.0).clip(lower=10.0)

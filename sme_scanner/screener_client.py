@@ -752,3 +752,49 @@ class ScreenerClient:
         if results:
             self.cache.set(cache_key, "industry_cos", [vars(r) for r in results])
         return results
+
+    def get_cached_symbol_industry_map(self) -> dict[str, str]:
+        """Return cached {symbol: industry} mapping from SQLite."""
+        cached = self.cache.get("symbol_industry_map", max_age_hours=24.0 * 30.0)
+        return dict(cached) if isinstance(cached, dict) else {}
+
+    def save_symbol_industry_map(self, updates: dict[str, str]) -> dict[str, str]:
+        """Merge and persist {symbol: industry} entries into SQLite cache."""
+        clean_updates = {str(k).strip(): str(v).strip() for k, v in updates.items() if k and v}
+        merged = self.get_cached_symbol_industry_map()
+        if clean_updates:
+            merged.update(clean_updates)
+            self.cache.set("symbol_industry_map", "industry_map", merged)
+        return merged
+
+    def fetch_all_symbol_industries(
+        self,
+        force_refresh: bool = False,
+        progress_cb: Callable[[float, str], None] | None = None,
+    ) -> dict[str, str]:
+        """Build {symbol: industry} across Screener's /market/ directory and cache in SQLite."""
+        existing = self.get_cached_symbol_industry_map()
+        industries = self.fetch_market_industries(force_refresh=force_refresh)
+        if not industries:
+            return existing
+
+        mapping: dict[str, str] = dict(existing)
+        total = len(industries)
+        for idx, ind in enumerate(industries, start=1):
+            ind_name = str(ind.get("Industry") or "").strip()
+            ind_path = str(ind.get("path") or "").strip()
+            if ind_name and ind_path:
+                try:
+                    cos = self.fetch_industry_companies(ind_path, force_refresh=force_refresh)
+                    for c in cos:
+                        if c.symbol:
+                            mapping[c.symbol] = ind_name
+                except Exception:
+                    pass
+            if progress_cb:
+                progress_cb(idx / total, f"Mapped {idx}/{total} industries ({len(mapping)} stocks)")
+
+        if mapping:
+            self.cache.set("symbol_industry_map", "industry_map", mapping)
+        return mapping
+

@@ -20,6 +20,7 @@ from sme_scanner.scorer import (
     WatchlistStore,
     apply_scanner_filters,
     build_scan_dataframe,
+    build_tradingview_watchlist_text,
     scan_single_company,
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
@@ -107,8 +108,10 @@ def _last_table_val(tbl: dict[str, Any], prefix: str) -> float | None:
 def _universe_to_df(
     universe: list[UniverseStock],
     bundles: dict[str, CompanyFullData] | None = None,
+    industry_map: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     bundles = bundles or {}
+    industry_map = industry_map or {}
     rows = []
     for u in universe:
         b = bundles.get(u.symbol)
@@ -121,11 +124,13 @@ def _universe_to_df(
         np_qtr = u.np_qtr_cr
         q_pat_var = u.qtr_profit_var_pct
         name_val = u.name
+        industry_val = industry_map.get(u.symbol, "")
 
         if b:
             f = b.fundamental
             t = b.technical
             name_val = b.name or name_val
+            industry_val = f.industry or f.sector or industry_val
             cmp_val = t.cmp if t.cmp is not None else (f.cmp if f.cmp is not None else cmp_val)
             mcap_val = f.market_cap_cr if f.market_cap_cr is not None else mcap_val
             pe_val = f.pe if f.pe is not None else pe_val
@@ -142,6 +147,7 @@ def _universe_to_df(
             {
                 "Symbol": u.symbol,
                 "Company": name_val,
+                "Industry": industry_val,
                 "Board": u.exchange_board,
                 "CMP (₹)": cmp_val,
                 "MCap (₹ Cr)": mcap_val,
@@ -156,6 +162,48 @@ def _universe_to_df(
             }
         )
     return pd.DataFrame(rows)
+
+
+def _enrich_visible_industries(
+    client: ScreenerClient,
+    u_view: pd.DataFrame,
+    universe: list[UniverseStock],
+    page_size: int = 10,
+) -> pd.DataFrame:
+    """Fetch and cache Screener Industry for the currently visible page rows if missing."""
+    if u_view.empty:
+        return u_view
+    total_pages = max(1, (len(u_view) + page_size - 1) // page_size)
+    cur_page = max(1, min(int(st.session_state.get("uni_fixed_tbl_page", 1)), total_pages))
+    start_idx = (cur_page - 1) * page_size
+    end_idx = min(start_idx + page_size, len(u_view))
+
+    missing_indices = [
+        idx for idx in range(start_idx, end_idx)
+        if not str(u_view.at[idx, "Industry"] or "").strip()
+    ]
+    if not missing_indices:
+        return u_view
+
+    uni_by_sym = {u.symbol: u for u in universe}
+    updates: dict[str, str] = {}
+    with st.spinner(f"Loading industry names for {len(missing_indices)} visible SMEs..."):
+        for idx in missing_indices:
+            sym = str(u_view.at[idx, "Symbol"])
+            u_obj = uni_by_sym.get(sym)
+            if not u_obj:
+                continue
+            try:
+                page = client.fetch_company_page(u_obj.url_path)
+                ind_val = str(page.get("industry") or page.get("sector") or "").strip()
+                if ind_val:
+                    u_view.at[idx, "Industry"] = ind_val
+                    updates[sym] = ind_val
+            except Exception:
+                pass
+    if updates:
+        client.save_symbol_industry_map(updates)
+    return u_view
 
 
 def _to_excel_bytes(df: pd.DataFrame) -> bytes:
@@ -458,14 +506,26 @@ def render() -> None:
 
     # ---------------- TAB 1: FULL UNIVERSE (ALWAYS POPULATED!) ----------------
     with tab_uni:
-        uni_df = _universe_to_df(universe, bundles)
+        industry_map = client.get_cached_symbol_industry_map()
+        uni_df = _universe_to_df(universe, bundles, industry_map=industry_map)
         if uni_df.empty:
             st.info("No SME universe loaded yet. Click **Reload Universe** in the sidebar.")
         else:
-            u_c1, u_c2, u_c3 = st.columns([2.2, 1.2, 1.2])
-            u_q = u_c1.text_input("Search across all SMEs", placeholder="Company name or symbol...")
-            u_board = u_c2.multiselect("Board", sorted(uni_df["Board"].unique().tolist()))
-            u_min_roce = u_c3.number_input("Filter Min ROCE %", -100.0, 80.0, 0.0, 2.0)
+            u_c1, u_c2, u_c3, u_c4, u_c5 = st.columns([2.0, 1.3, 1.0, 0.9, 1.2])
+            u_q = u_c1.text_input("Search across all SMEs", placeholder="Company, symbol, or industry...")
+            avail_industries = sorted(x for x in uni_df["Industry"].unique().tolist() if str(x).strip())
+            u_ind = u_c2.multiselect("Industry", avail_industries)
+            u_board = u_c3.multiselect("Board", sorted(uni_df["Board"].unique().tolist()))
+            u_min_roce = u_c4.number_input("Min ROCE %", -100.0, 80.0, 0.0, 2.0)
+            with u_c5:
+                st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+                if st.button("Load All Industries", key="btn_load_all_ind", width="stretch", help="Map Screener industry names across all 690+ SMEs (cached in SQLite)."):
+                    pbar_ind = st.progress(0.0, text="Mapping Screener industries...")
+                    industry_map = client.fetch_all_symbol_industries(
+                        progress_cb=lambda frac, msg: pbar_ind.progress(min(1.0, frac), text=msg)
+                    )
+                    pbar_ind.empty()
+                    st.rerun()
 
             u_view = uni_df.copy()
             if u_q.strip():
@@ -473,26 +533,31 @@ def render() -> None:
                 u_view = u_view[
                     u_view["Symbol"].str.lower().str.contains(ql, na=False)
                     | u_view["Company"].str.lower().str.contains(ql, na=False)
+                    | u_view["Industry"].str.lower().str.contains(ql, na=False)
                 ]
+            if u_ind:
+                u_view = u_view[u_view["Industry"].isin(u_ind)]
             if u_board:
                 u_view = u_view[u_view["Board"].isin(u_board)]
             if u_min_roce > 0:
                 u_view = u_view[u_view["ROCE %"].fillna(-999) >= u_min_roce]
 
             u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
+            u_view = _enrich_visible_industries(client, u_view, universe, page_size=10)
             st.caption("Click any company name below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
             uni_cols_spec = [
-                {"key": "Symbol", "label": "Symbol", "weight": 0.95, "fmt": "str", "align": "left"},
-                {"key": "Company", "label": "Company", "weight": 2.25, "fmt": "str", "align": "left"},
-                {"key": "Board", "label": "Board", "weight": 0.85, "fmt": "str", "align": "left"},
-                {"key": "CMP (₹)", "label": "CMP", "weight": 0.8, "fmt": "rs", "align": "right"},
-                {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.85, "fmt": "cr", "align": "right"},
-                {"key": "P/E", "label": "P/E", "weight": 0.6, "fmt": "1f", "align": "right"},
-                {"key": "ROCE %", "label": "ROCE", "weight": 0.7, "fmt": "pct", "align": "right"},
-                {"key": "Sales Qtr (₹ Cr)", "label": "Sales Qtr", "weight": 0.8, "fmt": "1f", "align": "right"},
-                {"key": "Qtr Sales Var %", "label": "Sales YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
-                {"key": "NP Qtr (₹ Cr)", "label": "PAT Qtr", "weight": 0.75, "fmt": "1f", "align": "right"},
-                {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
+                {"key": "Industry", "label": "Industry", "weight": 1.45, "fmt": "str", "align": "left"},
+                {"key": "Board", "label": "Board", "weight": 0.8, "fmt": "str", "align": "left"},
+                {"key": "CMP (₹)", "label": "CMP", "weight": 0.75, "fmt": "rs", "align": "right"},
+                {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.8, "fmt": "cr", "align": "right"},
+                {"key": "P/E", "label": "P/E", "weight": 0.55, "fmt": "1f", "align": "right"},
+                {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
+                {"key": "Sales Qtr (₹ Cr)", "label": "Sales Qtr", "weight": 0.75, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Sales Var %", "label": "Sales YoY", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "NP Qtr (₹ Cr)", "label": "PAT Qtr", "weight": 0.7, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
             ]
             clicked_sym = render_fixed_clickable_table(
                 df=u_view,
@@ -502,6 +567,15 @@ def render() -> None:
                 table_key="uni_fixed_tbl",
                 page_size=10,
             )
+            tv_uni_txt = build_tradingview_watchlist_text(u_view, bundles=bundles)
+            if tv_uni_txt:
+                st.download_button(
+                    f"Download TradingView Watchlist ({len(u_view)} stocks · .txt)",
+                    data=tv_uni_txt.encode("utf-8"),
+                    file_name=f"sme_universe_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
+                    mime="text/plain",
+                    key="dl_tv_uni",
+                )
 
             if clicked_sym:
                 match_u = next((x for x in universe if x.symbol == clicked_sym), None)
@@ -556,9 +630,19 @@ def render() -> None:
                     table_key="lead_fixed_tbl",
                     page_size=10,
                 )
-                ex1, ex2 = st.columns([1, 1])
+                ex1, ex2, ex3 = st.columns([1, 1, 1])
                 ex1.download_button("Download CSV", data=view_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
                 ex2.download_button("Download Excel", data=_to_excel_bytes(view_df), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
+                tv_lead_txt = build_tradingview_watchlist_text(view_df, bundles=bundles)
+                ex3.download_button(
+                    "Download TradingView (.txt)",
+                    data=tv_lead_txt.encode("utf-8"),
+                    file_name=f"sme_scan_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
+                    mime="text/plain",
+                    disabled=not tv_lead_txt,
+                    key="dl_tv_lead",
+                    width="stretch",
+                )
 
                 if clicked_lead and clicked_lead in bundles:
                     st.session_state["selected_symbol"] = clicked_lead
@@ -795,6 +879,15 @@ def render() -> None:
         if not wl_items:
             st.info("No bookmarked SMEs yet. Save companies from the Leaderboard tab.")
         else:
+            tv_wl_txt = build_tradingview_watchlist_text(wl_items, bundles=bundles)
+            if tv_wl_txt:
+                st.download_button(
+                    f"Download TradingView Watchlist ({len(wl_items)} stocks · .txt)",
+                    data=tv_wl_txt.encode("utf-8"),
+                    file_name=f"sme_watchlist_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
+                    mime="text/plain",
+                    key="dl_tv_wl",
+                )
             for idx, entry in enumerate(wl_items):
                 sym = entry["symbol"]
                 with st.container(border=True):

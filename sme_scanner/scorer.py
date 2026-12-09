@@ -253,3 +253,81 @@ class WatchlistStore:
     def remove(self, symbol: str) -> None:
         items = [x for x in self.load() if x.get("symbol") != symbol]
         self.save(items)
+
+
+def _sanitize_tv_ticker(ticker: str) -> str:
+    """Normalize ticker characters for TradingView symbology (replace & and - with _)."""
+    return ticker.strip().upper().replace("&", "_").replace("-", "_")
+
+
+def format_tradingview_symbol(
+    symbol: str,
+    board: str = "",
+    exchange_tag: str = "",
+) -> str:
+    """Convert an SME symbol/board pair into TradingView EXCHANGE:SYMBOL format."""
+    sym = str(symbol or "").strip().upper()
+    if not sym or sym in {"NAN", "NONE"}:
+        return ""
+    if ":" in sym:
+        exch, code = sym.split(":", 1)
+        exch = exch.strip().upper()
+        code = _sanitize_tv_ticker(code)
+        return f"{exch}:{code}" if exch in {"NSE", "BSE"} and code else ""
+
+    tag = str(exchange_tag or "").upper()
+    if "NSE:" in tag:
+        part = tag.split("NSE:", 1)[1].split("|")[0].strip()
+        if part:
+            return f"NSE:{_sanitize_tv_ticker(part)}"
+    if "BSE:" in tag and sym.isdigit():
+        return f"BSE:{sym}"
+
+    board_u = str(board or "").upper()
+    if "BSE" in board_u or sym.isdigit():
+        return f"BSE:{_sanitize_tv_ticker(sym)}"
+    return f"NSE:{_sanitize_tv_ticker(sym)}"
+
+
+def build_tradingview_watchlist_text(
+    records: pd.DataFrame | list[dict[str, Any]] | list[Any],
+    bundles: dict[str, CompanyFullData] | None = None,
+    default_board: str = "",
+) -> str:
+    """Build comma-separated TradingView watchlist .txt content from a DataFrame or item list."""
+    entries: list[str] = []
+    seen: set[str] = set()
+
+    if isinstance(records, pd.DataFrame):
+        if records.empty or "Symbol" not in records.columns:
+            return ""
+        has_board = "Board" in records.columns
+        rows_iter = (
+            (row["Symbol"], row["Board"] if has_board else default_board)
+            for _, row in records.iterrows()
+        )
+    else:
+        rows_iter = (
+            (
+                item.get("symbol", "") if isinstance(item, dict) else getattr(item, "symbol", ""),
+                (
+                    item.get("board", default_board)
+                    if isinstance(item, dict)
+                    else getattr(item, "exchange_board", default_board)
+                ),
+            )
+            for item in records
+        )
+
+    for sym, board in rows_iter:
+        sym_str = str(sym or "").strip()
+        exch_tag = ""
+        if bundles and sym_str in bundles:
+            exch_tag = bundles[sym_str].fundamental.exchange_tag
+        tv_sym = format_tradingview_symbol(sym_str, board=str(board or ""), exchange_tag=exch_tag)
+        if tv_sym and tv_sym not in seen:
+            seen.add(tv_sym)
+            entries.append(tv_sym)
+
+    return ",".join(entries)
+

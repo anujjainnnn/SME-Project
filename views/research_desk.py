@@ -20,7 +20,7 @@ from sme_scanner.research_suite import (
     fetch_concall_feed_for_symbols,
     inspect_company_with_stress,
 )
-from sme_scanner.scorer import scan_single_company
+from sme_scanner.scorer import build_tradingview_watchlist_text, scan_single_company
 from sme_scanner.screener_client import ScreenerClient
 from views.company_dossier import show_clean_chart
 
@@ -299,9 +299,19 @@ def render() -> None:
                 tracker_store.set_status(upd_sym, upd_status, quick_note=upd_note)
                 st.rerun()
 
-            dl1, dl2 = st.columns(2)
+            dl1, dl2, dl3 = st.columns(3)
             dl1.download_button("Download Tracker CSV", data=tracker_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_ledger_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
             dl2.download_button("Download Tracker Excel", data=_to_excel_bytes(tracker_df), file_name=f"sme_ledger_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
+            tv_tracker_txt = build_tradingview_watchlist_text(tracker_df, bundles=deep_map)
+            dl3.download_button(
+                "Download TradingView (.txt)",
+                data=tv_tracker_txt.encode("utf-8"),
+                file_name=f"sme_ledger_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
+                mime="text/plain",
+                disabled=not tv_tracker_txt,
+                key="dl_tv_tracker",
+                width="stretch",
+            )
 
             sec_grp = tracker_df.groupby("Sector", as_index=False).agg(Companies=("Symbol", "count"), Avg_ROCE=("ROCE %", "mean")).sort_values("Companies", ascending=False)
             fig_sec = px.bar(sec_grp.head(15), x="Sector", y="Companies", color="Avg_ROCE", color_continuous_scale="Teal", title="Tracked Exposure by Sector", height=320, template="plotly_white")
