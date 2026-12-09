@@ -1,0 +1,601 @@
+"""Screener.in HTTP client, HTML/JSON parsers, and SQLite disk cache."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlparse
+
+import pandas as pd
+import requests
+from bs4 import BeautifulSoup
+
+from .models import UniverseStock
+
+BASE_URL = "https://www.screener.in"
+DEFAULT_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
+def parse_number(text: str | float | int | None) -> float | None:
+    """Convert Screener display strings like '₹1,886Cr.', '66.9%', '-12.3' into float."""
+    if text is None:
+        return None
+    if isinstance(text, (int, float)):
+        return None if pd.isna(text) else float(text)
+    cleaned = str(text).strip()
+    if not cleaned or cleaned in {"--", "-", "NA", "N/A", "%", "Cr."}:
+        return None
+    cleaned = (
+        cleaned.replace(",", "")
+        .replace("₹", "")
+        .replace("Rs.", "")
+        .replace("Cr.", "")
+        .replace("%", "")
+        .strip()
+    )
+    match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
+
+
+def extract_symbol_from_url(url_path: str) -> str:
+    """Extract Screener ticker/code from '/company/E2ERAIL/consolidated/' -> 'E2ERAIL'."""
+    parts = [p for p in url_path.strip("/").split("/") if p]
+    if len(parts) >= 2 and parts[0] == "company":
+        return parts[1]
+    return parts[-1] if parts else url_path
+
+
+class ScreenerCache:
+    """Lightweight SQLite cache for Screener universe, company pages, and charts."""
+
+    def __init__(self, db_path: str | Path = "data/sme_cache.db") -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.db_path, timeout=15)
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kv_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    category TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL,
+                    payload TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def get(self, cache_key: str, max_age_hours: float) -> Any | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT fetched_at, payload FROM kv_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+        if not row:
+            return None
+        fetched_dt = datetime.fromisoformat(row[0])
+        if datetime.now(timezone.utc) - fetched_dt > timedelta(hours=max_age_hours):
+            return None
+        return json.loads(row[1])
+
+    def set(self, cache_key: str, category: str, payload: Any) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO kv_cache (cache_key, category, fetched_at, payload)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    category = excluded.category,
+                    fetched_at = excluded.fetched_at,
+                    payload = excluded.payload
+                """,
+                (cache_key, category, now_iso, json.dumps(payload)),
+            )
+            conn.commit()
+
+    def clear_all(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM kv_cache")
+            conn.commit()
+
+    def stats(self) -> dict[str, int]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT category, COUNT(*) FROM kv_cache GROUP BY category"
+            ).fetchall()
+        return {cat: cnt for cat, cnt in rows}
+
+
+class ScreenerClient:
+    """Rate-limited client for fetching SME universes, financials, and charts from Screener.in."""
+
+    def __init__(
+        self,
+        cache_path: str | Path = "data/sme_cache.db",
+        min_request_interval_sec: float = 0.35,
+    ) -> None:
+        self.session = requests.Session()
+        self.session.headers.update(DEFAULT_HEADERS)
+        self.cache = ScreenerCache(cache_path)
+        self.min_interval = min_request_interval_sec
+        self._last_req_ts = 0.0
+
+    def _get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
+        for attempt in range(4):
+            elapsed = time.monotonic() - self._last_req_ts
+            if elapsed < self.min_interval:
+                time.sleep(self.min_interval - elapsed)
+            self._last_req_ts = time.monotonic()
+            resp = self.session.get(url, params=params, timeout=20)
+            if resp.status_code == 429:
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            return resp
+        resp.raise_for_status()
+        return resp
+
+    def search_companies(self, query: str) -> list[dict[str, Any]]:
+        """Search Screener.in companies by name or ticker."""
+        q = query.strip()
+        if not q:
+            return []
+        resp = self._get(f"{BASE_URL}/api/company/search/", params={"q": q})
+        data = resp.json()
+        return data if isinstance(data, list) else []
+
+    def _parse_table_page(
+        self, html: str, exchange_board: str
+    ) -> tuple[list[UniverseStock], int]:
+        soup = BeautifulSoup(html, "html.parser")
+        table = soup.select_one("table.data-table")
+        if not table:
+            return [], 1
+
+        headers = [
+            th.get_text(" ", strip=True).lower()
+            for th in table.select("tr th")
+        ]
+        # Deduplicate repeated header rows if Screener repeats thead every 15 rows
+        if headers:
+            first_hdr = headers[0]
+            try:
+                second_idx = headers.index(first_hdr, 1)
+                headers = headers[:second_idx]
+            except ValueError:
+                pass
+
+        col_idx: dict[str, int] = {}
+        for idx, h in enumerate(headers):
+            if "company" in h or h == "name":
+                col_idx["name"] = idx
+            elif "cmp" in h:
+                col_idx["cmp"] = idx
+            elif "p/e" in h:
+                col_idx["pe"] = idx
+            elif "mar cap" in h:
+                col_idx["mcap"] = idx
+            elif "div yld" in h:
+                col_idx["div_yld"] = idx
+            elif "np qtr" in h:
+                col_idx["np_qtr"] = idx
+            elif "qtr profit var" in h:
+                col_idx["qtr_profit_var"] = idx
+            elif "sales qtr" in h:
+                col_idx["sales_qtr"] = idx
+            elif "qtr sales var" in h:
+                col_idx["qtr_sales_var"] = idx
+            elif "roce" in h:
+                col_idx["roce"] = idx
+
+        items: list[UniverseStock] = []
+        for tr in table.select("tr[data-row-company-id]"):
+            cid = str(tr.get("data-row-company-id") or "").strip()
+            tds = tr.select("td")
+            a_tag = tr.select_one("a[href^='/company/']")
+            if not a_tag or not tds:
+                continue
+            href = a_tag.get("href", "").strip()
+            name = a_tag.get_text(" ", strip=True)
+            symbol = extract_symbol_from_url(href)
+
+            def val(key: str) -> float | None:
+                i = col_idx.get(key)
+                if i is None or i >= len(tds):
+                    return None
+                return parse_number(tds[i].get_text(" ", strip=True))
+
+            items.append(
+                UniverseStock(
+                    screener_id=cid,
+                    symbol=symbol,
+                    name=name,
+                    url_path=href,
+                    exchange_board=exchange_board,
+                    cmp=val("cmp"),
+                    pe=val("pe"),
+                    market_cap_cr=val("mcap"),
+                    div_yield_pct=val("div_yld"),
+                    np_qtr_cr=val("np_qtr"),
+                    qtr_profit_var_pct=val("qtr_profit_var"),
+                    sales_qtr_cr=val("sales_qtr"),
+                    qtr_sales_var_pct=val("qtr_sales_var"),
+                    roce_pct=val("roce"),
+                )
+            )
+
+        # Find real pagination max page from href="...?page=N" (ignore limit buttons)
+        max_page = 1
+        for a in soup.select(".pagination a[href]"):
+            href = a.get("href", "")
+            parsed = urlparse(href)
+            qs = parse_qs(parsed.query)
+            if "page" in qs:
+                try:
+                    p_num = int(qs["page"][0])
+                    max_page = max(max_page, p_num)
+                except (ValueError, IndexError):
+                    pass
+        return items, max_page
+
+    def fetch_universe(
+        self,
+        source: str,
+        custom_screen_url: str = "",
+        force_refresh: bool = False,
+        progress_cb: Callable[[float, str], None] | None = None,
+    ) -> list[UniverseStock]:
+        """Load SME universe from Screener index pages or a custom Screener URL."""
+        source_map = {
+            "NSE SME Emerge": [("/company/NSMEEMERGE/", "NSE-SME")],
+            "BSE SME": [("/company/1146/", "BSE-SME")],
+            "Both (NSE Emerge + BSE SME)": [
+                ("/company/NSMEEMERGE/", "NSE-SME"),
+                ("/company/1146/", "BSE-SME"),
+            ],
+        }
+        if source == "Custom Screener.in URL":
+            parsed = urlparse(custom_screen_url.strip())
+            path = parsed.path or "/"
+            if parsed.query:
+                # strip existing page param so we paginate cleanly
+                qs = parse_qs(parsed.query)
+                qs.pop("page", None)
+                if qs:
+                    flat = "&".join(f"{k}={v[0]}" for k, v in qs.items())
+                    path = f"{path}?{flat}"
+            targets = [(path, "Custom-Screen")]
+        else:
+            targets = source_map.get(source, source_map["NSE SME Emerge"])
+
+        cache_key = f"universe::{source}::{custom_screen_url.strip()}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=6.0)
+            if cached:
+                return [UniverseStock(**row) for row in cached]
+
+        collected: dict[str, UniverseStock] = {}
+        total_targets = len(targets)
+
+        for t_idx, (path, board) in enumerate(targets):
+            sep = "&" if "?" in path else "?"
+            first_url = f"{BASE_URL}{path}{sep}page=1"
+            resp = self._get(first_url)
+            page_items, max_page = self._parse_table_page(resp.text, board)
+            for item in page_items:
+                key = item.screener_id or item.symbol
+                if key not in collected:
+                    collected[key] = item
+
+            if progress_cb:
+                progress_cb(
+                    (t_idx + 1 / max(max_page, 1)) / total_targets,
+                    f"Loaded {board} page 1/{max_page} ({len(collected)} SMEs)",
+                )
+
+            for page in range(2, max_page + 1):
+                page_url = f"{BASE_URL}{path}{sep}page={page}"
+                p_resp = self._get(page_url)
+                more_items, _ = self._parse_table_page(p_resp.text, board)
+                if not more_items:
+                    break
+                for item in more_items:
+                    key = item.screener_id or item.symbol
+                    if key not in collected:
+                        collected[key] = item
+                if progress_cb:
+                    progress_cb(
+                        (t_idx + page / max(max_page, 1)) / total_targets,
+                        f"Loaded {board} page {page}/{max_page} ({len(collected)} SMEs)",
+                    )
+
+        results = list(collected.values())
+        if results:
+            self.cache.set(
+                cache_key, "universe", [vars(r) for r in results]
+            )
+        return results
+
+    def parse_uploaded_csv(self, file_obj: Any) -> list[UniverseStock]:
+        """Parse a Screener.in exported CSV file into UniverseStock records."""
+        df = pd.read_csv(file_obj)
+        cols_lower = {c.lower().strip(): c for c in df.columns}
+        name_col = cols_lower.get("name") or cols_lower.get("company")
+        nse_col = cols_lower.get("nse code") or cols_lower.get("nse")
+        bse_col = cols_lower.get("bse code") or cols_lower.get("bse")
+
+        items: list[UniverseStock] = []
+        for _, row in df.iterrows():
+            name = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
+            nse_code = (
+                str(row[nse_col]).strip()
+                if nse_col and pd.notna(row[nse_col]) and str(row[nse_col]).strip() != "nan"
+                else ""
+            )
+            bse_code = ""
+            if bse_col and pd.notna(row[bse_col]):
+                raw_bse = str(row[bse_col]).strip()
+                if raw_bse.endswith(".0"):
+                    raw_bse = raw_bse[:-2]
+                bse_code = raw_bse
+
+            symbol = nse_code or bse_code
+            if not symbol:
+                continue
+            url_path = f"/company/{symbol}/"
+            items.append(
+                UniverseStock(
+                    screener_id="",
+                    symbol=symbol,
+                    name=name or symbol,
+                    url_path=url_path,
+                    exchange_board="CSV-Import",
+                    cmp=parse_number(row.get(cols_lower.get("current price", ""), None)),
+                    pe=parse_number(row.get(cols_lower.get("price to earning", ""), None)),
+                    market_cap_cr=parse_number(
+                        row.get(cols_lower.get("market capitalization", ""), None)
+                    ),
+                    roce_pct=parse_number(
+                        row.get(cols_lower.get("return on capital employed", ""), None)
+                    ),
+                )
+            )
+        return items
+
+    @staticmethod
+    def _parse_section_table(sec: BeautifulSoup | None) -> dict[str, Any]:
+        if not sec:
+            return {"columns": [], "rows": []}
+        table = sec.select_one("table.data-table")
+        if not table:
+            return {"columns": [], "rows": []}
+
+        columns = [th.get_text(" ", strip=True) for th in table.select("thead th")]
+        rows: list[dict[str, Any]] = []
+        for tr in table.select("tbody tr"):
+            tds = tr.select("td")
+            if not tds:
+                continue
+            label = tds[0].get_text(" ", strip=True)
+            if not label or label.lower() == "raw pdf":
+                continue
+            values = [parse_number(td.get_text(" ", strip=True)) for td in tds[1:]]
+            raw_values = [td.get_text(" ", strip=True) for td in tds[1:]]
+            rows.append(
+                {
+                    "label": label,
+                    "values": values,
+                    "raw_values": raw_values,
+                }
+            )
+        return {"columns": columns[1:] if len(columns) > 1 else columns, "rows": rows}
+
+    @staticmethod
+    def _parse_company_html(html: str, url_path: str) -> dict[str, Any]:
+        soup = BeautifulSoup(html, "html.parser")
+        cid_node = soup.select_one("[data-company-id]")
+        screener_id = str(cid_node.get("data-company-id")) if cid_node else ""
+        h1 = soup.select_one("h1")
+        name = h1.get_text(" ", strip=True) if h1 else extract_symbol_from_url(url_path)
+
+        exchange_tag = ""
+        for a in soup.select(".company-links a"):
+            txt = " ".join(a.get_text(" ", strip=True).split())
+            href = (a.get("href") or "").lower()
+            if "nseindia.com" in href or "bseindia.com" in href:
+                exchange_tag = txt if not exchange_tag else f"{exchange_tag} | {txt}"
+
+        sector_links = [a.get_text(" ", strip=True) for a in soup.select("#peers p.sub a")]
+        sector = sector_links[0] if len(sector_links) >= 1 else ""
+        industry = sector_links[1] if len(sector_links) >= 2 else ""
+
+        top_ratios: dict[str, str] = {}
+        for li in soup.select("#top-ratios li"):
+            k_el = li.select_one(".name")
+            v_el = li.select_one(".value")
+            if k_el and v_el:
+                top_ratios[k_el.get_text(" ", strip=True)] = " ".join(
+                    v_el.get_text(" ", strip=True).split()
+                )
+
+        pros = [li.get_text(" ", strip=True) for li in soup.select(".pros li")]
+        cons = [li.get_text(" ", strip=True) for li in soup.select(".cons li")]
+
+        ranges: dict[str, dict[str, float | None]] = {}
+        for rt in soup.select("table.ranges-table"):
+            th = rt.select_one("th")
+            if not th:
+                continue
+            title = th.get_text(" ", strip=True)
+            kv: dict[str, float | None] = {}
+            for tr in rt.select("tr"):
+                tds = tr.select("td")
+                if len(tds) == 2:
+                    k = tds[0].get_text(" ", strip=True).rstrip(":")
+                    kv[k] = parse_number(tds[1].get_text(" ", strip=True))
+            ranges[title] = kv
+
+        tables: dict[str, Any] = {}
+        for sec_id in ["quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios"]:
+            tables[sec_id] = ScreenerClient._parse_section_table(
+                soup.select_one(f"section#{sec_id}")
+            )
+
+        # Shareholding: Screener renders quarterly + yearly tabs; take quarterly first
+        shp_sec = soup.select_one("section#shareholding #quarterly-shp") or soup.select_one(
+            "section#shareholding"
+        )
+        tables["shareholding"] = ScreenerClient._parse_section_table(shp_sec)
+
+        return {
+            "screener_id": screener_id,
+            "name": name,
+            "url_path": url_path,
+            "exchange_tag": exchange_tag,
+            "sector": sector,
+            "industry": industry,
+            "top_ratios": top_ratios,
+            "pros": pros,
+            "cons": cons,
+            "ranges": ranges,
+            "tables": tables,
+        }
+
+    def fetch_company_page(
+        self, url_path: str, force_refresh: bool = False
+    ) -> dict[str, Any]:
+        """Fetch & parse a Screener company page, falling back to standalone if consolidated is empty."""
+        clean_path = url_path if url_path.startswith("/") else f"/{url_path}"
+        if not clean_path.endswith("/"):
+            clean_path += "/"
+
+        cache_key = f"company::{clean_path}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=12.0)
+            if cached:
+                return cached
+
+        resp = self._get(f"{BASE_URL}{clean_path}")
+        parsed = self._parse_company_html(resp.text, clean_path)
+
+        # If consolidated page lacks P&L or Balance Sheet data, fallback to standalone
+        pl_rows = parsed["tables"].get("profit-loss", {}).get("rows", [])
+        if not pl_rows and "/consolidated/" in clean_path:
+            standalone_path = clean_path.replace("/consolidated/", "/")
+            s_resp = self._get(f"{BASE_URL}{standalone_path}")
+            s_parsed = self._parse_company_html(s_resp.text, standalone_path)
+            if s_parsed["tables"].get("profit-loss", {}).get("rows"):
+                parsed = s_parsed
+
+        self.cache.set(cache_key, "company", parsed)
+        return parsed
+
+    def fetch_chart_series(
+        self,
+        screener_id: str,
+        days: int = 365,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Fetch daily Price, 50 DMA, 200 DMA, Volume, and Delivery % from Screener chart API."""
+        if not screener_id:
+            return []
+        cache_key = f"chart::{screener_id}::{days}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=4.0)
+            if cached is not None:
+                return cached
+
+        url = f"{BASE_URL}/api/company/{screener_id}/chart/"
+        resp = self._get(
+            url, params={"q": "Price-DMA50-DMA200-Volume", "days": str(days)}
+        )
+        data = resp.json()
+        datasets = data.get("datasets", [])
+
+        by_date: dict[str, dict[str, Any]] = {}
+        for ds in datasets:
+            metric = ds.get("metric")
+            for entry in ds.get("values", []):
+                if not entry or len(entry) < 2:
+                    continue
+                dt = str(entry[0])
+                rec = by_date.setdefault(
+                    dt,
+                    {
+                        "date": dt,
+                        "price": None,
+                        "dma50": None,
+                        "dma200": None,
+                        "volume": None,
+                        "delivery_pct": None,
+                    },
+                )
+                val = parse_number(entry[1])
+                if metric == "Price":
+                    rec["price"] = val
+                elif metric == "DMA50":
+                    rec["dma50"] = val
+                elif metric == "DMA200":
+                    rec["dma200"] = val
+                elif metric == "Volume":
+                    rec["volume"] = val
+                    if len(entry) >= 3 and isinstance(entry[2], dict):
+                        rec["delivery_pct"] = parse_number(entry[2].get("delivery"))
+
+        records = sorted(by_date.values(), key=lambda x: x["date"])
+        if records:
+            self.cache.set(cache_key, "chart", records)
+        return records
+
+    def fetch_ath_price(
+        self,
+        screener_id: str,
+        force_refresh: bool = False,
+    ) -> float | None:
+        """Fetch multi-year (10Y) weekly price series from Screener to determine All-Time High."""
+        if not screener_id:
+            return None
+        cache_key = f"ath::{screener_id}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=12.0)
+            if cached is not None:
+                return float(cached) if cached else None
+
+        url = f"{BASE_URL}/api/company/{screener_id}/chart/"
+        resp = self._get(url, params={"q": "Price", "days": "3650"})
+        data = resp.json()
+        prices: list[float] = []
+        for ds in data.get("datasets", []):
+            if ds.get("metric") == "Price":
+                for entry in ds.get("values", []):
+                    if entry and len(entry) >= 2:
+                        v = parse_number(entry[1])
+                        if v is not None:
+                            prices.append(v)
+        ath = max(prices) if prices else None
+        self.cache.set(cache_key, "ath", ath)
+        return ath

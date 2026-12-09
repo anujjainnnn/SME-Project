@@ -1,0 +1,255 @@
+"""Combined Techno-Funda ranking, filtering, and local watchlist storage."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from .fundamental import analyze_fundamentals
+from .models import CompanyFullData, StrategyPreset, UniverseStock
+from .screener_client import BASE_URL, ScreenerClient
+from .technical import analyze_technicals
+
+
+def compute_grade(score: float) -> str:
+    if score >= 80:
+        return "A+"
+    if score >= 70:
+        return "A"
+    if score >= 58:
+        return "B"
+    if score >= 45:
+        return "C"
+    return "D"
+
+
+def scan_single_company(
+    client: ScreenerClient,
+    item: UniverseStock,
+    chart_days: int = 365,
+    force_refresh: bool = False,
+) -> CompanyFullData:
+    """Fetch Screener fundamentals + daily chart + ATH and run Techno-Funda analyzers."""
+    page_data = client.fetch_company_page(item.url_path, force_refresh=force_refresh)
+    screener_id = page_data.get("screener_id") or item.screener_id
+    chart_records = client.fetch_chart_series(
+        screener_id, days=chart_days, force_refresh=force_refresh
+    )
+    funda = analyze_fundamentals(page_data)
+    long_term_ath: float | None = None
+    if screener_id and len(chart_records) >= 220:
+        try:
+            long_term_ath = client.fetch_ath_price(
+                screener_id, force_refresh=force_refresh
+            )
+        except Exception:
+            long_term_ath = None
+    tech = analyze_technicals(
+        chart_records,
+        intraday_high_52w=funda.high_52w,
+        long_term_ath=long_term_ath,
+    )
+
+    return CompanyFullData(
+        screener_id=screener_id,
+        symbol=item.symbol,
+        name=page_data.get("name") or item.name,
+        url_path=page_data.get("url_path") or item.url_path,
+        exchange_board=item.exchange_board,
+        raw_tables=page_data.get("tables", {}),
+        chart_df_records=chart_records,
+        fundamental=funda,
+        technical=tech,
+        fetched_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
+    )
+
+
+def build_scan_dataframe(
+    bundles: list[CompanyFullData],
+    funda_weight: float = 0.55,
+) -> pd.DataFrame:
+    """Flatten CompanyFullData objects into an analytics-ready DataFrame."""
+    tech_weight = 1.0 - funda_weight
+    rows: list[dict[str, Any]] = []
+
+    for b in bundles:
+        f = b.fundamental
+        t = b.technical
+        tf_score = round(
+            f.fundamental_score * funda_weight + t.technical_score * tech_weight, 1
+        )
+        eff_sales_gr = (
+            f.sales_growth_ttm_pct
+            if f.sales_growth_ttm_pct is not None
+            else f.sales_cagr_3y_pct
+        )
+        eff_profit_gr = (
+            f.profit_growth_ttm_pct
+            if f.profit_growth_ttm_pct is not None
+            else f.profit_cagr_3y_pct
+        )
+        cfo_pat = f.cfo_to_pat_3y if f.cfo_to_pat_3y is not None else f.cfo_to_pat_latest
+        cmp_val = t.cmp if t.cmp is not None else f.cmp
+
+        rows.append(
+            {
+                "Symbol": b.symbol,
+                "Company": b.name,
+                "Board": b.exchange_board,
+                "Sector": f.sector or "-",
+                "Industry": f.industry or "-",
+                "Techno-Funda": tf_score,
+                "Grade": compute_grade(tf_score),
+                "Funda Score": f.fundamental_score,
+                "Tech Score": t.technical_score,
+                "Setup": t.setup_label,
+                "CMP (₹)": cmp_val,
+                "MCap (₹ Cr)": f.market_cap_cr,
+                "P/E": f.pe,
+                "PEG": f.peg,
+                "ROCE %": f.roce_pct,
+                "ROE %": f.roe_pct,
+                "OPM %": f.opm_latest_pct,
+                "OPM Chg (bps)": f.opm_expansion_bps,
+                "Sales Gr %": eff_sales_gr,
+                "PAT Gr %": eff_profit_gr,
+                "Qtr Sales YoY %": f.latest_period_sales_yoy_pct,
+                "Qtr PAT YoY %": f.latest_period_pat_yoy_pct,
+                "D/E": f.debt_to_equity,
+                "CFO/PAT": cfo_pat,
+                "Debtor Days": f.debtor_days,
+                "Promoter %": f.promoter_holding_pct,
+                "Promoter Chg %": f.promoter_change_pct,
+                "Inst %": f.institutional_holding_pct,
+                "RSI (14)": t.rsi_14,
+                "20 DEMA": t.dema20,
+                "vs 20DEMA %": t.pct_above_dema20,
+                "200 DEMA": t.dema200,
+                "vs 200DEMA %": t.pct_above_dema200,
+                "vs 50DMA %": t.pct_above_dma50,
+                "vs 200DMA %": t.pct_above_dma200,
+                "50>200 DMA": t.dma50_above_dma200,
+                "52W High (₹)": t.high_52w,
+                "ATH (₹)": t.ath_high,
+                "From 52W High %": t.pct_from_52w_high,
+                "From ATH %": t.pct_from_ath,
+                "1M Ret %": t.ret_1m_pct,
+                "3M Ret %": t.ret_3m_pct,
+                "Vol Ratio": t.vol_ratio_latest,
+                "Deliv 5D %": t.avg_delivery_5d_pct,
+                "Deliv 20D %": t.avg_delivery_20d_pct,
+                "Turnover 20D (₹L)": t.avg_turnover_20d_lakhs,
+                "Red Flags": len(f.red_flags),
+                "Red Flag Details": " | ".join(f.red_flags) if f.red_flags else "None",
+                "Green Flags": " | ".join(f.green_flags) if f.green_flags else "-",
+                "Tech Signals": " | ".join(t.signals) if t.signals else "-",
+                "Screener URL": f"{BASE_URL}{b.url_path}",
+            }
+        )
+
+    df = pd.DataFrame(rows)
+    if not df.empty:
+        df = df.sort_values("Techno-Funda", ascending=False).reset_index(drop=True)
+    return df
+
+
+def _check_min(series: pd.Series, threshold: float, inactive_floor: float) -> pd.Series:
+    if threshold <= inactive_floor:
+        return pd.Series(True, index=series.index)
+    return series.notna() & (series >= threshold)
+
+
+def _check_max(series: pd.Series, threshold: float, inactive_ceil: float) -> pd.Series:
+    if threshold >= inactive_ceil:
+        return pd.Series(True, index=series.index)
+    return series.notna() & (series <= threshold)
+
+
+def apply_scanner_filters(df: pd.DataFrame, preset: StrategyPreset) -> pd.DataFrame:
+    """Filter the scanned DataFrame against active Techno-Funda criteria."""
+    if df.empty:
+        return df
+
+    mask = pd.Series(True, index=df.index)
+    mask &= _check_min(df["MCap (₹ Cr)"], preset.min_market_cap_cr, 0.0)
+    mask &= _check_max(df["MCap (₹ Cr)"], preset.max_market_cap_cr, 50000.0)
+    mask &= _check_min(df["ROCE %"], preset.min_roce_pct, -100.0)
+    mask &= _check_min(df["ROE %"], preset.min_roe_pct, -100.0)
+    mask &= _check_max(df["P/E"], preset.max_pe, 500.0)
+    mask &= _check_max(df["D/E"], preset.max_debt_to_equity, 20.0)
+    mask &= _check_min(df["Sales Gr %"], preset.min_sales_growth_pct, -100.0)
+    mask &= _check_min(df["PAT Gr %"], preset.min_profit_growth_pct, -100.0)
+    mask &= _check_min(df["Promoter %"], preset.min_promoter_pct, 0.0)
+    mask &= _check_min(df["CFO/PAT"], preset.min_cfo_to_pat, -10.0)
+    mask &= df["Red Flags"] <= preset.max_red_flags
+
+    if preset.require_above_dema20:
+        mask &= df["vs 20DEMA %"].notna() & (df["vs 20DEMA %"] > 0)
+    if preset.require_above_dema200_if_avail:
+        # Only enforce 200 DEMA if the SME has >= 200 trading days of data
+        has_200d = df["vs 200DEMA %"].notna()
+        mask &= (~has_200d) | (df["vs 200DEMA %"] > 0)
+
+    if preset.require_above_dma50:
+        mask &= df["vs 50DMA %"].notna() & (df["vs 50DMA %"] > 0)
+    if preset.require_above_dma200:
+        mask &= df["vs 200DMA %"].notna() & (df["vs 200DMA %"] > 0)
+    if preset.require_50_gt_200:
+        mask &= df["50>200 DMA"] == True  # noqa: E712
+
+    if preset.rsi_min > 0.0:
+        mask &= df["RSI (14)"].notna() & (df["RSI (14)"] >= preset.rsi_min)
+    if preset.rsi_max < 100.0:
+        mask &= df["RSI (14)"].notna() & (df["RSI (14)"] <= preset.rsi_max)
+
+    if preset.max_dist_from_high_pct < 100.0:
+        floor = -abs(preset.max_dist_from_high_pct)
+        cond_52w = df["From 52W High %"].notna() & (df["From 52W High %"] >= floor)
+        cond_ath = df["From ATH %"].notna() & (df["From ATH %"] >= floor)
+        if preset.high_reference_mode == "52W High Only":
+            mask &= cond_52w
+        elif preset.high_reference_mode == "ATH Only":
+            mask &= cond_ath
+        else:
+            mask &= cond_52w | cond_ath
+
+    mask &= _check_min(df["Turnover 20D (₹L)"], preset.min_avg_turnover_lakhs, 0.0)
+    mask &= _check_min(df["Deliv 20D %"], preset.min_delivery_20d_pct, 0.0)
+    mask &= df["Techno-Funda"] >= preset.min_techno_funda_score
+
+    return df[mask].reset_index(drop=True)
+
+
+class WatchlistStore:
+    """Persist bookmarked SME stocks and investment notes locally."""
+
+    def __init__(self, path: str | Path = "data/watchlist.json") -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def load(self) -> list[dict[str, Any]]:
+        if not self.path.exists():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def save(self, items: list[dict[str, Any]]) -> None:
+        self.path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+
+    def upsert(self, entry: dict[str, Any]) -> None:
+        items = self.load()
+        sym = entry.get("symbol")
+        items = [x for x in items if x.get("symbol") != sym]
+        items.insert(0, entry)
+        self.save(items)
+
+    def remove(self, symbol: str) -> None:
+        items = [x for x in self.load() if x.get("symbol") != symbol]
+        self.save(items)
