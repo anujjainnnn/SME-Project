@@ -326,10 +326,11 @@ def render() -> None:
         st.session_state["scanned_bundles"] = new_bundles
         st.rerun()
 
-    tab_uni, tab_lead, tab_matrix, tab_deep, tab_wl = st.tabs(
+    tab_uni, tab_lead, tab_ind, tab_matrix, tab_deep, tab_wl = st.tabs(
         [
             f"All SMEs ({len(universe)})",
             f"Techno-Funda Passing ({len(filtered_df)})",
+            "Industry",
             "Techno-Funda Matrix",
             "Company Deep-Dive",
             "Watchlist",
@@ -456,6 +457,168 @@ def render() -> None:
                             watchlist_store=watchlist_store,
                             key_prefix="lead_dos",
                         )
+
+    # ---------------- TAB 3: INDUSTRY ----------------
+    with tab_ind:
+        st.subheader("Indian Industry Scanner & SME Mapping")
+        with st.spinner("Loading Screener.in industry directory..."):
+            try:
+                ind_list = client.fetch_market_industries()
+            except Exception as exc:
+                ind_list = []
+                st.warning(f"Could not fetch Screener industry list: {exc}")
+
+        if ind_list:
+            ind_df = pd.DataFrame(ind_list)
+            ic1, ic2 = st.columns([2.2, 1.3])
+            ind_q = ic1.text_input("Search Industry", placeholder="e.g. Electronics, Defence, Construction, Chemicals...")
+            ind_sort = ic2.selectbox(
+                "Sort Industries By",
+                ["Sales Growth %", "Wtd Avg ROCE %", "Median 1Y Ret %", "OPM %", "Companies"],
+            )
+            ind_view = ind_df.copy()
+            if ind_q.strip():
+                ind_view = ind_view[ind_view["Industry"].str.lower().str.contains(ind_q.strip().lower(), na=False)]
+            ind_view = ind_view.sort_values(ind_sort, ascending=False, na_position="last").reset_index(drop=True)
+
+            disp_ind_cols = [
+                "Industry", "Companies", "Sales Growth %", "OPM %",
+                "Wtd Avg ROCE %", "Median 1Y Ret %", "Median P/E",
+                "Median MCap (₹ Cr)", "Total MCap (₹ Cr)", "Screener URL",
+            ]
+            st.caption("Click any industry row below to inspect all listed companies & SMEs inside that industry.")
+            ind_event = st.dataframe(
+                ind_view[disp_ind_cols],
+                width="stretch",
+                height=min(420, 42 + max(len(ind_view), 1) * 35),
+                hide_index=True,
+                key="industry_table_select",
+                on_select="rerun",
+                selection_mode="single-row",
+                column_config={
+                    "Industry": st.column_config.TextColumn("Industry", pinned=True, width="medium"),
+                    "Sales Growth %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "OPM %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Wtd Avg ROCE %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Median 1Y Ret %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Median P/E": st.column_config.NumberColumn(format="%.1f"),
+                    "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+                },
+            )
+
+            # Industry Tailwind Chart
+            plot_ind = ind_view.dropna(subset=["Sales Growth %", "Wtd Avg ROCE %"]).head(50)
+            if not plot_ind.empty:
+                fig_ind = px.scatter(
+                    plot_ind,
+                    x="Sales Growth %",
+                    y="Wtd Avg ROCE %",
+                    size="Companies",
+                    color="Median 1Y Ret %",
+                    color_continuous_scale="Teal",
+                    hover_name="Industry",
+                    text="Industry",
+                    title="Industry Tailwind Map (Top-Right = High Sales Growth + High ROCE)",
+                    height=400,
+                    template="plotly_white",
+                )
+                fig_ind.update_traces(textposition="top center", textfont_size=9)
+                st.plotly_chart(fig_ind, width="stretch", key="ind_tailwind_chart")
+
+            # Drill into clicked Industry
+            ind_sel = ind_event.selection.rows if ind_event and hasattr(ind_event, "selection") else []
+            if ind_sel:
+                picked_ind = ind_view.iloc[ind_sel[0]]
+                st.markdown(f"#### Companies in **{picked_ind['Industry']}**")
+                sme_map = {u.symbol: u.exchange_board for u in universe}
+                with st.spinner(f"Fetching companies in {picked_ind['Industry']}..."):
+                    ind_cos = client.fetch_industry_companies(picked_ind["path"])
+
+                only_sme = st.checkbox("Show SME Board Stocks Only (NSE-SME / BSE-SME)", value=False, key="ind_only_sme")
+                co_rows = []
+                for c in ind_cos:
+                    board_tag = sme_map.get(c.symbol, "Mainboard")
+                    if only_sme and board_tag == "Mainboard":
+                        continue
+                    co_rows.append(
+                        {
+                            "Symbol": c.symbol,
+                            "Company": c.name,
+                            "Board": board_tag,
+                            "CMP (₹)": c.cmp,
+                            "MCap (₹ Cr)": c.market_cap_cr,
+                            "P/E": c.pe,
+                            "ROCE %": c.roce_pct,
+                            "Qtr Sales Var %": c.qtr_sales_var_pct,
+                            "Qtr Profit Var %": c.qtr_profit_var_pct,
+                            "Screener": f"{BASE_URL}{c.url_path}",
+                            "_url_path": c.url_path,
+                        }
+                    )
+                co_df = pd.DataFrame(co_rows)
+                if co_df.empty:
+                    st.info("No SME stocks found in this industry (uncheck 'SME Board Stocks Only' to see all mainboard & small-cap peers).")
+                else:
+                    co_df = co_df.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
+                    st.caption("Click any company row below to open its full Screener dossier.")
+                    co_event = st.dataframe(
+                        co_df.drop(columns=["_url_path"]),
+                        width="stretch",
+                        height=min(400, 42 + max(len(co_df), 1) * 35),
+                        hide_index=True,
+                        key="ind_company_select",
+                        on_select="rerun",
+                        selection_mode="single-row",
+                        column_config={
+                            "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
+                            "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
+                            "Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+                        },
+                    )
+                    co_sel = co_event.selection.rows if co_event and hasattr(co_event, "selection") else []
+                    if co_sel:
+                        c_row = co_df.iloc[co_sel[0]]
+                        c_sym = c_row["Symbol"]
+                        if c_sym not in st.session_state["scanned_bundles"]:
+                            u_obj = UniverseStock(
+                                screener_id="",
+                                symbol=c_sym,
+                                name=c_row["Company"],
+                                url_path=c_row["_url_path"],
+                                exchange_board=c_row["Board"],
+                            )
+                            with st.spinner(f"Loading Screener dossier for {c_row['Company']}..."):
+                                st.session_state["scanned_bundles"][c_sym] = scan_single_company(client, u_obj)
+                        render_screener_dossier(
+                            client=client,
+                            bundle=st.session_state["scanned_bundles"][c_sym],
+                            funda_weight=funda_weight,
+                            watchlist_store=watchlist_store,
+                            key_prefix="ind_dos",
+                        )
+
+        if not all_df.empty:
+            st.markdown("---")
+            st.markdown("#### Your Deep-Audited SMEs Grouped by Sector & Industry")
+            sec_agg = (
+                all_df.groupby(["Sector", "Industry"], as_index=False)
+                .agg(
+                    SMEs=("Symbol", "count"),
+                    Avg_Score=("Techno-Funda", "mean"),
+                    Avg_ROCE=("ROCE %", "mean"),
+                    Avg_PAT_Gr=("PAT Gr %", "mean"),
+                    Total_MCap=("MCap (₹ Cr)", "sum"),
+                )
+                .sort_values("Avg_Score", ascending=False)
+                .round(1)
+            )
+            st.dataframe(
+                sec_agg,
+                width="stretch",
+                height=min(360, 42 + max(len(sec_agg), 1) * 35),
+                hide_index=True,
+                key="audited_sector_agg",
+            )
 
     # ---------------- TAB 3: MATRIX ----------------
     with tab_matrix:

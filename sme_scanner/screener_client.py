@@ -615,3 +615,115 @@ class ScreenerClient:
         ath = max(prices) if prices else None
         self.cache.set(cache_key, "ath", ath)
         return ath
+
+    def fetch_market_industries(
+        self, force_refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        """Fetch Screener.in /market/ directory of all Indian industries and aggregate metrics."""
+        cache_key = "market_industries"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=12.0)
+            if cached:
+                return cached
+
+        resp = self._get(f"{BASE_URL}/market/")
+        soup = BeautifulSoup(resp.text, "html.parser")
+        table = soup.select_one("table.data-table")
+        if not table:
+            return []
+
+        headers = [th.get_text(" ", strip=True).lower() for th in table.select("tr th")]
+        if headers:
+            first_h = headers[0]
+            try:
+                headers = headers[: headers.index(first_h, 1)]
+            except ValueError:
+                pass
+
+        col_map: dict[str, int] = {}
+        for i, h in enumerate(headers):
+            if "industry" in h:
+                col_map["industry"] = i
+            elif "no. of" in h or "companies" in h:
+                col_map["count"] = i
+            elif "total market" in h:
+                col_map["total_mcap"] = i
+            elif "median market" in h:
+                col_map["med_mcap"] = i
+            elif "median p/e" in h:
+                col_map["med_pe"] = i
+            elif "sales growth" in h:
+                col_map["sales_gr"] = i
+            elif "opm" in h:
+                col_map["opm"] = i
+            elif "roce" in h:
+                col_map["roce"] = i
+            elif "1y return" in h:
+                col_map["ret_1y"] = i
+
+        industries: list[dict[str, Any]] = []
+        for tr in table.select("tbody tr"):
+            tds = tr.select("td")
+            a = tr.select_one("a[href^='/market/IN']")
+            if not a or not tds:
+                continue
+            href = a.get("href", "").strip()
+            name = a.get_text(" ", strip=True)
+
+            def _gv(k: str) -> float | None:
+                idx = col_map.get(k)
+                return parse_number(tds[idx].get_text(" ", strip=True)) if (idx is not None and idx < len(tds)) else None
+
+            cnt_val = _gv("count")
+            industries.append(
+                {
+                    "Industry": name,
+                    "Companies": int(cnt_val) if cnt_val is not None else None,
+                    "Total MCap (₹ Cr)": _gv("total_mcap"),
+                    "Median MCap (₹ Cr)": _gv("med_mcap"),
+                    "Median P/E": _gv("med_pe"),
+                    "Sales Growth %": _gv("sales_gr"),
+                    "OPM %": _gv("opm"),
+                    "Wtd Avg ROCE %": _gv("roce"),
+                    "Median 1Y Ret %": _gv("ret_1y"),
+                    "path": href,
+                    "Screener URL": f"{BASE_URL}{href}",
+                }
+            )
+
+        if industries:
+            self.cache.set(cache_key, "market", industries)
+        return industries
+
+    def fetch_industry_companies(
+        self, industry_path: str, force_refresh: bool = False
+    ) -> list[UniverseStock]:
+        """Fetch all listed companies in a Screener.in /market/IN.../ industry."""
+        clean_path = industry_path if industry_path.startswith("/") else f"/{industry_path}"
+        if not clean_path.endswith("/"):
+            clean_path += "/"
+        cache_key = f"industry_cos::{clean_path}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=6.0)
+            if cached:
+                return [UniverseStock(**row) for row in cached]
+
+        collected: dict[str, UniverseStock] = {}
+        first_resp = self._get(f"{BASE_URL}{clean_path}?page=1")
+        page_items, max_page = self._parse_table_page(first_resp.text, "Industry")
+        for item in page_items:
+            collected[item.screener_id or item.symbol] = item
+        for page in range(2, min(max_page + 1, 10)):
+            p_resp = self._get(f"{BASE_URL}{clean_path}?page={page}")
+            more_items, _ = self._parse_table_page(p_resp.text, "Industry")
+            if not more_items:
+                break
+            for item in more_items:
+                key = item.screener_id or item.symbol
+                if key not in collected:
+                    collected[key] = item
+
+        results = list(collected.values())
+        if results:
+            self.cache.set(cache_key, "industry_cos", [vars(r) for r in results])
+        return results
