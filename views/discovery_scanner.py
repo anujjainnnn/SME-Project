@@ -95,6 +95,30 @@ def _to_excel_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
+def _template_excel_bytes() -> bytes:
+    """Create a ready-to-fill Excel (.xlsx) stock upload template."""
+    sample_df = pd.DataFrame(
+        [
+            {"Name": "Aimtron Electronics Ltd", "NSE Code": "AIMTRON", "BSE Code": "", "Notes": "Example NSE SME"},
+            {"Name": "E to E Transportation", "NSE Code": "E2ERAIL", "BSE Code": "", "Notes": "Example NSE SME"},
+            {"Name": "Adon Agro Commodities", "NSE Code": "", "BSE Code": "544469", "Notes": "Example BSE SME"},
+        ]
+    )
+    guide_df = pd.DataFrame(
+        [
+            {"Field": "Name", "Description": "Company display name (optional; Screener name is fetched on audit)."},
+            {"Field": "NSE Code", "Description": "NSE SME ticker symbol (e.g. AIMTRON). Leave blank if BSE-only."},
+            {"Field": "BSE Code", "Description": "6-digit BSE scrip code (e.g. 544469) for BSE SME stocks."},
+            {"Field": "Notes", "Description": "Optional personal notes (ignored during Screener lookup)."},
+        ]
+    )
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+        sample_df.to_excel(writer, index=False, sheet_name="Stocks")
+        guide_df.to_excel(writer, index=False, sheet_name="Instructions")
+    return buf.getvalue()
+
+
 def _prefilter_universe(
     universe: list[UniverseStock],
     min_mcap: float,
@@ -162,22 +186,33 @@ def render() -> None:
         st.markdown("### Universe & Scan")
         source = st.selectbox(
             "Data Source",
-            ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL", "Upload Screener CSV"],
+            ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL", "Upload Excel / CSV"],
         )
         custom_url = ""
-        uploaded_csv = None
+        uploaded_file = None
         if source == "Custom Screener.in URL":
             custom_url = st.text_input("Screener.in URL", placeholder="https://www.screener.in/screens/...")
-        elif source == "Upload Screener CSV":
-            uploaded_csv = st.file_uploader("Upload CSV", type=["csv"])
+        elif source == "Upload Excel / CSV":
+            st.download_button(
+                "Download Excel Template (.xlsx)",
+                data=_template_excel_bytes(),
+                file_name="sme_stock_upload_template.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                width="stretch",
+            )
+            uploaded_file = st.file_uploader("Upload Excel or CSV", type=["xlsx", "xls", "csv"])
 
         if st.button("Reload Universe", width="stretch"):
-            if source == "Upload Screener CSV" and uploaded_csv:
-                uni = client.parse_uploaded_csv(uploaded_csv)
-                st.session_state["universe"] = uni
-                st.session_state["universe_label"] = f"CSV ({len(uni)})"
-                _hydrate_cached_bundles(client, uni)
-            elif source != "Upload Screener CSV":
+            if source == "Upload Excel / CSV":
+                if not uploaded_file:
+                    st.warning("Please upload an Excel (.xlsx) or CSV file first.")
+                else:
+                    uni = client.parse_uploaded_file(uploaded_file)
+                    st.session_state["universe"] = uni
+                    st.session_state["universe_label"] = f"Upload ({len(uni)})"
+                    _hydrate_cached_bundles(client, uni)
+                    st.success(f"Loaded {len(uni)} stocks from file.")
+            else:
                 prog = st.progress(0.0, text="Loading universe...")
                 uni = client.fetch_universe(
                     source=source,

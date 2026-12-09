@@ -340,20 +340,31 @@ class ScreenerClient:
             )
         return results
 
-    def parse_uploaded_csv(self, file_obj: Any) -> list[UniverseStock]:
-        """Parse a Screener.in exported CSV file into UniverseStock records."""
-        df = pd.read_csv(file_obj)
-        cols_lower = {c.lower().strip(): c for c in df.columns}
+    def parse_uploaded_file(self, file_obj: Any) -> list[UniverseStock]:
+        """Parse an uploaded CSV or Excel (.xlsx/.xls) file into UniverseStock records."""
+        filename = str(getattr(file_obj, "name", "") or "").lower()
+        if filename.endswith((".xlsx", ".xls")):
+            df = pd.read_excel(file_obj)
+        else:
+            df = pd.read_csv(file_obj)
+
+        cols_lower = {str(c).lower().strip(): c for c in df.columns}
         name_col = cols_lower.get("name") or cols_lower.get("company")
+        sym_col = cols_lower.get("symbol") or cols_lower.get("ticker")
         nse_col = cols_lower.get("nse code") or cols_lower.get("nse")
         bse_col = cols_lower.get("bse code") or cols_lower.get("bse")
 
         items: list[UniverseStock] = []
         for _, row in df.iterrows():
             name = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
+            generic_sym = (
+                str(row[sym_col]).strip().upper()
+                if sym_col and pd.notna(row[sym_col]) and str(row[sym_col]).strip() not in {"", "nan", "None"}
+                else ""
+            )
             nse_code = (
-                str(row[nse_col]).strip()
-                if nse_col and pd.notna(row[nse_col]) and str(row[nse_col]).strip() != "nan"
+                str(row[nse_col]).strip().upper()
+                if nse_col and pd.notna(row[nse_col]) and str(row[nse_col]).strip() not in {"", "nan", "None"}
                 else ""
             )
             bse_code = ""
@@ -361,9 +372,10 @@ class ScreenerClient:
                 raw_bse = str(row[bse_col]).strip()
                 if raw_bse.endswith(".0"):
                     raw_bse = raw_bse[:-2]
-                bse_code = raw_bse
+                if raw_bse not in {"", "nan", "None"}:
+                    bse_code = raw_bse
 
-            symbol = nse_code or bse_code
+            symbol = nse_code or bse_code or generic_sym
             if not symbol:
                 continue
             url_path = f"/company/{symbol}/"
@@ -373,7 +385,7 @@ class ScreenerClient:
                     symbol=symbol,
                     name=name or symbol,
                     url_path=url_path,
-                    exchange_board="CSV-Import",
+                    exchange_board="Custom-Upload",
                     cmp=parse_number(row.get(cols_lower.get("current price", ""), None)),
                     pe=parse_number(row.get(cols_lower.get("price to earning", ""), None)),
                     market_cap_cr=parse_number(
@@ -385,6 +397,10 @@ class ScreenerClient:
                 )
             )
         return items
+
+    def parse_uploaded_csv(self, file_obj: Any) -> list[UniverseStock]:
+        """Backwards-compatible alias for parse_uploaded_file."""
+        return self.parse_uploaded_file(file_obj)
 
     @staticmethod
     def _parse_section_table(sec: BeautifulSoup | None) -> dict[str, Any]:
