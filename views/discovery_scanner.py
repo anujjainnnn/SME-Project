@@ -23,7 +23,7 @@ from sme_scanner.scorer import (
     scan_single_company,
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
-from views.company_dossier import render_screener_dossier
+from views.company_dossier import render_screener_dossier, show_clean_chart
 from views.fixed_table import render_fixed_clickable_table
 
 
@@ -493,7 +493,7 @@ def render() -> None:
                 click_col="Company",
                 id_col="Symbol",
                 table_key="uni_fixed_tbl",
-                page_size=18,
+                page_size=10,
             )
 
             if clicked_sym:
@@ -547,7 +547,7 @@ def render() -> None:
                     click_col="Company",
                     id_col="Symbol",
                     table_key="lead_fixed_tbl",
-                    page_size=18,
+                    page_size=10,
                 )
                 ex1, ex2 = st.columns([1, 1])
                 ex1.download_button("Download CSV", data=view_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
@@ -604,11 +604,11 @@ def render() -> None:
                 click_col="Industry",
                 id_col="Industry",
                 table_key="ind_fixed_tbl",
-                page_size=15,
+                page_size=10,
             )
 
             # Industry Tailwind Chart
-            plot_ind = ind_view.dropna(subset=["Sales Growth %", "Wtd Avg ROCE %"]).head(50)
+            plot_ind = ind_view.dropna(subset=["Sales Growth %", "Wtd Avg ROCE %"]).head(40)
             if not plot_ind.empty:
                 fig_ind = px.scatter(
                     plot_ind,
@@ -620,11 +620,11 @@ def render() -> None:
                     hover_name="Industry",
                     text="Industry",
                     title="Industry Tailwind Map (Top-Right = High Sales Growth + High ROCE)",
-                    height=400,
+                    height=390,
                     template="plotly_white",
                 )
                 fig_ind.update_traces(textposition="top center", textfont_size=9)
-                st.plotly_chart(fig_ind, width="stretch", key="ind_tailwind_chart")
+                show_clean_chart(fig_ind, key="ind_tailwind_chart")
 
             # Drill into clicked Industry
             if picked_ind_name and picked_ind_name in set(ind_view["Industry"]):
@@ -677,7 +677,7 @@ def render() -> None:
                         click_col="Company",
                         id_col="Symbol",
                         table_key="ind_co_fixed_tbl",
-                        page_size=15,
+                        page_size=10,
                     )
                     if c_sym and c_sym in set(co_df["Symbol"]):
                         c_row = co_df[co_df["Symbol"] == c_sym].iloc[0]
@@ -746,7 +746,7 @@ def render() -> None:
             fig_mat.add_hline(y=60, line_dash="dash", line_color="#94A3B8")
             fig_mat.update_xaxes(range=[0, 102])
             fig_mat.update_yaxes(range=[0, 102])
-            st.plotly_chart(fig_mat, width="stretch")
+            show_clean_chart(fig_mat, key="tf_matrix_chart")
 
     # ---------------- TAB 4: DEEP-DIVE ANALYZER ----------------
     with tab_deep:

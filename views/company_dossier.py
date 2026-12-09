@@ -18,6 +18,21 @@ from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from sme_scanner.technical import compute_technical_dataframe
 
 
+PLOT_CONFIG = {"displayModeBar": False, "scrollZoom": False}
+
+
+def show_clean_chart(fig: go.Figure, key: str) -> None:
+    """Render a Plotly chart with crisp white styling, no modebar menu, and no zoom."""
+    fig.update_layout(
+        template="plotly_white",
+        dragmode=False,
+        hoverlabel=dict(bgcolor="#FFFFFF", bordercolor="#CBD5E1", font=dict(color="#14213D", size=12)),
+    )
+    fig.update_xaxes(fixedrange=True, showgrid=False)
+    fig.update_yaxes(fixedrange=True, gridcolor="#F1F5F9", zeroline=False)
+    st.plotly_chart(fig, width="stretch", key=key, config=PLOT_CONFIG)
+
+
 def _table_dict_to_df(tbl: dict[str, Any]) -> pd.DataFrame:
     cols = tbl.get("columns", [])
     rows = tbl.get("rows", [])
@@ -39,85 +54,80 @@ def render_price_chart(bundle: CompanyFullData, key_prefix: str = "dos") -> None
         st.info("No daily price chart data returned by Screener.in for this company.")
         return
 
-    fig = make_subplots(
-        rows=3,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.05,
-        row_heights=[0.54, 0.24, 0.22],
-        specs=[[{"secondary_y": False}], [{"secondary_y": True}], [{"secondary_y": False}]],
-        subplot_titles=(
-            f"{bundle.name} ({bundle.symbol}) — Price, 20 DEMA & 200 DEMA",
-            "Volume & Delivery %",
-            "RSI (14)",
-        ),
-    )
-
-    fig.add_trace(
-        go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2)),
-        row=1,
-        col=1,
+    # 1. Clean Price & DEMA Chart (spacious, zero overlapping titles/legends)
+    fig_p = go.Figure()
+    fig_p.add_trace(
+        go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2.2))
     )
     if df["dema20"].notna().any():
-        fig.add_trace(
-            go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6)),
-            row=1,
-            col=1,
+        fig_p.add_trace(
+            go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6))
         )
     if df["dema200"].notna().any():
-        fig.add_trace(
-            go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash")),
-            row=1,
-            col=1,
+        fig_p.add_trace(
+            go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash"))
         )
     if df["dma50"].notna().any():
-        fig.add_trace(
-            go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.1, dash="dot")),
-            row=1,
-            col=1,
+        fig_p.add_trace(
+            go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
         )
     if bundle.technical.ath_high:
-        fig.add_hline(
+        fig_p.add_hline(
             y=bundle.technical.ath_high,
             line_dash="dot",
             line_color="#94A3B8",
             annotation_text=f"ATH ₹{bundle.technical.ath_high}",
-            row=1,
-            col=1,
+            annotation_position="top left",
         )
-
-    fig.add_trace(
-        go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.35)"),
-        row=2,
-        col=1,
-        secondary_y=False,
-    )
-    if df["delivery_pct"].notna().any():
-        fig.add_trace(
-            go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.5)),
-            row=2,
-            col=1,
-            secondary_y=True,
-        )
-        fig.update_yaxes(title_text="Deliv %", range=[0, 105], row=2, col=1, secondary_y=True)
-
-    if df["rsi_14"].notna().any():
-        fig.add_trace(
-            go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=1.7)),
-            row=3,
-            col=1,
-        )
-        fig.add_hline(y=70, line_dash="dash", line_color="rgba(220,38,38,0.45)", row=3, col=1)
-        fig.add_hline(y=40, line_dash="dash", line_color="rgba(15,118,110,0.45)", row=3, col=1)
-
-    fig.update_layout(
-        template="plotly_white",
-        height=560,
-        margin=dict(l=20, r=20, t=40, b=20),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    fig_p.update_layout(
+        title=dict(text=f"{bundle.name} ({bundle.symbol}) — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
+        height=360,
+        margin=dict(l=16, r=16, t=62, b=18),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
         hovermode="x unified",
+        yaxis_title="Price (₹)",
     )
-    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_price_chart_{bundle.symbol}")
+    show_clean_chart(fig_p, key=f"{key_prefix}_price_chart_{bundle.symbol}")
+
+    # 2. Separate Volume & Delivery % + RSI row (cleanly spaced side by side)
+    c_vol, c_rsi = st.columns(2)
+    with c_vol:
+        fig_v = make_subplots(specs=[[{"secondary_y": True}]])
+        fig_v.add_trace(
+            go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.30)"),
+            secondary_y=False,
+        )
+        if df["delivery_pct"].notna().any():
+            fig_v.add_trace(
+                go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.8)),
+                secondary_y=True,
+            )
+            fig_v.update_yaxes(title_text="Delivery %", range=[0, 105], secondary_y=True)
+        fig_v.update_layout(
+            title=dict(text="Volume & Delivery %", x=0, font=dict(size=14, color="#14213D")),
+            height=240,
+            margin=dict(l=12, r=12, t=44, b=16),
+            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(size=10)),
+            hovermode="x unified",
+        )
+        show_clean_chart(fig_v, key=f"{key_prefix}_vol_chart_{bundle.symbol}")
+
+    with c_rsi:
+        fig_r = go.Figure()
+        if df["rsi_14"].notna().any():
+            fig_r.add_trace(
+                go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=2.0))
+            )
+            fig_r.add_hline(y=70, line_dash="dash", line_color="rgba(220,38,38,0.45)")
+            fig_r.add_hline(y=40, line_dash="dash", line_color="rgba(15,118,110,0.45)")
+        fig_r.update_layout(
+            title=dict(text="RSI (14)", x=0, font=dict(size=14, color="#14213D")),
+            height=240,
+            margin=dict(l=12, r=12, t=44, b=16),
+            yaxis=dict(range=[10, 95]),
+            hovermode="x unified",
+        )
+        show_clean_chart(fig_r, key=f"{key_prefix}_rsi_chart_{bundle.symbol}")
 
 
 def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") -> None:
@@ -141,14 +151,13 @@ def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") ->
             if opm_row:
                 fig_pl.add_trace(go.Scatter(x=pl_cols, y=opm_row["values"], name="OPM %", line=dict(color="#B89348", width=2.4)), secondary_y=True)
             fig_pl.update_layout(
-                template="plotly_white",
-                title="Revenue, Net Profit & OPM %",
+                title=dict(text="Revenue, Net Profit & OPM %", x=0, font=dict(size=14, color="#14213D")),
                 barmode="group",
                 height=320,
-                margin=dict(l=20, r=20, t=40, b=20),
+                margin=dict(l=16, r=16, t=48, b=20),
                 legend=dict(orientation="h", y=-0.22),
             )
-            st.plotly_chart(fig_pl, width="stretch", key=f"{key_prefix}_pl_chart_{bundle.symbol}")
+            show_clean_chart(fig_pl, key=f"{key_prefix}_pl_chart_{bundle.symbol}")
 
     with col2:
         cf_cols = cf.get("columns", [])
@@ -160,14 +169,13 @@ def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") ->
             if fcf_row:
                 fig_cf.add_trace(go.Bar(x=cf_cols, y=fcf_row["values"], name="Free Cash Flow (₹ Cr)", marker_color="#B89348"))
             fig_cf.update_layout(
-                template="plotly_white",
-                title="Operating vs Free Cash Flow",
+                title=dict(text="Operating vs Free Cash Flow", x=0, font=dict(size=14, color="#14213D")),
                 barmode="group",
                 height=320,
-                margin=dict(l=20, r=20, t=40, b=20),
+                margin=dict(l=16, r=16, t=48, b=20),
                 legend=dict(orientation="h", y=-0.22),
             )
-            st.plotly_chart(fig_cf, width="stretch", key=f"{key_prefix}_cf_chart_{bundle.symbol}")
+            show_clean_chart(fig_cf, key=f"{key_prefix}_cf_chart_{bundle.symbol}")
 
     rat_cols = rat.get("columns", [])
     deb_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("debtor days")), None)
@@ -179,13 +187,12 @@ def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") ->
         if wc_row:
             fig_wc.add_trace(go.Scatter(x=rat_cols, y=wc_row["values"], mode="lines+markers", name="Working Capital Days", line=dict(color="#B89348")))
         fig_wc.update_layout(
-            template="plotly_white",
-            title="Working Capital Efficiency (Days)",
+            title=dict(text="Working Capital Efficiency (Days)", x=0, font=dict(size=14, color="#14213D")),
             height=270,
-            margin=dict(l=20, r=20, t=40, b=20),
+            margin=dict(l=16, r=16, t=48, b=20),
             legend=dict(orientation="h", y=-0.25),
         )
-        st.plotly_chart(fig_wc, width="stretch", key=f"{key_prefix}_wc_chart_{bundle.symbol}")
+        show_clean_chart(fig_wc, key=f"{key_prefix}_wc_chart_{bundle.symbol}")
 
 
 def render_screener_dossier(

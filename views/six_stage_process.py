@@ -18,6 +18,7 @@ from sme_scanner.research_pipeline import (
 )
 from sme_scanner.scorer import build_scan_dataframe, scan_single_company
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
+from views.company_dossier import show_clean_chart
 
 STAGES = [
     (1, "STAGE ONE", "Growth scanner", "Subtraction first: filter out erratic revenue, unexplained losses, and weak execution."),
@@ -233,14 +234,14 @@ def render() -> None:
                 fig_norm.add_trace(go.Bar(x=cyc_df["Year"], y=cyc_df["Normalised PBT (ex-OI)"], name="Normalised PBT (ex-OI)", marker_color="#B89348"))
                 fig_norm.add_trace(go.Scatter(x=cyc_df["Year"], y=cyc_df["CFO"], name="CFO", mode="lines+markers", line=dict(color="#0F766E", width=2.4)))
                 fig_norm.update_layout(template="plotly_white", title="Normalised Core PBT vs CFO", barmode="group", height=330)
-                st.plotly_chart(fig_norm, width="stretch")
+                show_clean_chart(fig_norm, key=f"rp_norm_{bundle.symbol}")
             with ch2:
                 fig_wc = go.Figure()
                 for col, clr in [("Debtor Days", "#14213D"), ("Inventory Days", "#B89348"), ("WC Days", "#0F766E")]:
                     if cyc_df[col].notna().any():
                         fig_wc.add_trace(go.Scatter(x=cyc_df["Year"], y=cyc_df[col], mode="lines+markers", name=col, line=dict(color=clr)))
                 fig_wc.update_layout(template="plotly_white", title="Working Capital Cycle (Days)", height=330)
-                st.plotly_chart(fig_wc, width="stretch")
+                show_clean_chart(fig_wc, key=f"rp_wc_{bundle.symbol}")
 
         if st.button("Proceed to Stage 3 →", type="primary"):
             st.session_state["rp_stage"] = 3
@@ -312,7 +313,7 @@ def render() -> None:
             if not plot_p.empty:
                 fig_p = px.scatter(plot_p, x="Qtr Sales YoY %", y="ROCE %", color="Is Target", color_discrete_map={True: "#B89348", False: "#14213D"}, hover_name="Company", text="Symbol", title="Peer Positioning (Gold = Target SME)", height=380, template="plotly_white")
                 fig_p.update_traces(textposition="top center", textfont_size=10)
-                st.plotly_chart(fig_p, width="stretch")
+                show_clean_chart(fig_p, key=f"rp_peers_{bundle.symbol}")
 
         moat_ans = st.text_area("What stops a well-funded competitor from doing this next year?", value=memo.get("moat_answer", ""), height=100)
         if st.button("Save Stage 5 Notes"):

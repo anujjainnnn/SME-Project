@@ -22,6 +22,7 @@ from sme_scanner.research_suite import (
 )
 from sme_scanner.scorer import scan_single_company
 from sme_scanner.screener_client import ScreenerClient
+from views.company_dossier import show_clean_chart
 
 
 @st.cache_resource
@@ -304,4 +305,4 @@ def render() -> None:
 
             sec_grp = tracker_df.groupby("Sector", as_index=False).agg(Companies=("Symbol", "count"), Avg_ROCE=("ROCE %", "mean")).sort_values("Companies", ascending=False)
             fig_sec = px.bar(sec_grp.head(15), x="Sector", y="Companies", color="Avg_ROCE", color_continuous_scale="Teal", title="Tracked Exposure by Sector", height=320, template="plotly_white")
-            st.plotly_chart(fig_sec, width="stretch")
+            show_clean_chart(fig_sec, key="desk_sector_chart")

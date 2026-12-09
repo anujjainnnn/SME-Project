@@ -30,10 +30,12 @@ st.markdown(
         padding-top: 1.1rem;
         padding-bottom: 2rem;
     }
-    /* Hide Streamlit's floating dataframe / element hover toolbar everywhere */
+    /* Hide Streamlit's floating dataframe / element hover toolbar & Plotly modebar everywhere */
     [data-testid="stElementToolbar"],
     [data-testid="stElementToolbarButtonContainer"],
-    .stElementToolbar {
+    .stElementToolbar,
+    .modebar,
+    .modebar-container {
         display: none !important;
         visibility: hidden !important;
         opacity: 0 !important;

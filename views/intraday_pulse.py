@@ -7,6 +7,7 @@ from typing import Any
 
 import pandas as pd
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 from sme_scanner.canslim_intraday import (
@@ -17,7 +18,7 @@ from sme_scanner.canslim_intraday import (
 from sme_scanner.models import UniverseStock
 from sme_scanner.scorer import WatchlistStore, scan_single_company
 from sme_scanner.screener_client import ScreenerClient
-from views.company_dossier import render_screener_dossier
+from views.company_dossier import render_screener_dossier, show_clean_chart
 from views.fixed_table import render_fixed_clickable_table
 
 
@@ -155,7 +156,7 @@ def render() -> None:
                 click_col="Symbol",
                 id_col="Symbol",
                 table_key="intra_fixed_tbl",
-                page_size=18,
+                page_size=10,
             )
             if c_sym:
                 u_item = UniverseStock(screener_id="", symbol=c_sym, name=c_sym, url_path=f"/company/{c_sym}/consolidated/", exchange_board="NSE-SME")
@@ -182,7 +183,7 @@ def render() -> None:
             fig_intra.update_traces(textposition="top center", textfont_size=10)
             fig_intra.add_vline(x=-25, line_dash="dash", line_color="#94A3B8")
             fig_intra.add_hline(y=0, line_dash="dash", line_color="#94A3B8")
-            st.plotly_chart(fig_intra, width="stretch")
+            show_clean_chart(fig_intra, key="intra_radar_chart")
 
         if run_audit_clicked and not filt_df.empty:
             pbar = st.progress(0.0, text="Running Screener check...")
@@ -228,10 +229,55 @@ def render() -> None:
         if not raw_df.empty:
             b1, b2 = st.columns(2)
             with b1:
-                fig_hist = px.histogram(raw_df.dropna(subset=["Chg %"]), x="Chg %", nbins=40, title="Intraday % Change Distribution", color_discrete_sequence=["#14213D"], height=330, template="plotly_white")
-                fig_hist.add_vline(x=0, line_dash="dash", line_color="#B89348")
-                st.plotly_chart(fig_hist, width="stretch")
+                chgs = raw_df["Chg %"].dropna()
+                buckets = [
+                    ("< -5%", int((chgs < -5).sum()), "#B91C1C"),
+                    ("-5% to -2%", int(((chgs >= -5) & (chgs < -2)).sum()), "#DC2626"),
+                    ("-2% to 0%", int(((chgs >= -2) & (chgs < 0)).sum()), "#F87171"),
+                    ("Flat (0%)", int((chgs == 0).sum()), "#94A3B8"),
+                    ("0% to +2%", int(((chgs > 0) & (chgs <= 2)).sum()), "#34D399"),
+                    ("+2% to +5%", int(((chgs > 2) & (chgs <= 5)).sum()), "#0F766E"),
+                    ("> +5%", int((chgs > 5).sum()), "#065F46"),
+                ]
+                fig_dist = go.Figure(
+                    go.Bar(
+                        x=[b[0] for b in buckets],
+                        y=[b[1] for b in buckets],
+                        text=[str(b[1]) for b in buckets],
+                        textposition="outside",
+                        marker_color=[b[2] for b in buckets],
+                    )
+                )
+                fig_dist.update_layout(
+                    title=dict(text="Intraday Return Distribution (Stock Count)", x=0, font=dict(size=14, color="#14213D")),
+                    yaxis_title="Companies",
+                    height=350,
+                    margin=dict(l=16, r=16, t=48, b=24),
+                )
+                show_clean_chart(fig_dist, key="intra_dist_chart")
+
             with b2:
-                top_turn = raw_df.sort_values("Turnover (₹L)", ascending=False).head(15)
-                fig_turn = px.bar(top_turn, x="Symbol", y="Turnover (₹L)", color="Chg %", color_continuous_scale="Tealrose", color_continuous_midpoint=0, title="Top 15 SMEs by Turnover (₹ Lakhs)", height=330, template="plotly_white")
-                st.plotly_chart(fig_turn, width="stretch")
+                top_turn = raw_df.sort_values("Turnover (₹L)", ascending=False).head(15).copy()
+                bar_colors = [
+                    "#0F766E" if (v or 0) > 0 else ("#DC2626" if (v or 0) < 0 else "#64748B")
+                    for v in top_turn["Chg %"]
+                ]
+                fig_turn = go.Figure(
+                    go.Bar(
+                        x=top_turn["Symbol"],
+                        y=top_turn["Turnover (₹L)"],
+                        text=[f"₹{v:,.0f}L" for v in top_turn["Turnover (₹L)"]],
+                        textposition="outside",
+                        marker_color=bar_colors,
+                        customdata=top_turn["Chg %"],
+                        hovertemplate="%{x}<br>Turnover: ₹%{y:,.1f}L<br>Chg: %{customdata:+.2f}%<extra></extra>",
+                    )
+                )
+                fig_turn.update_layout(
+                    title=dict(text="Top 15 SMEs by Turnover (Teal = Up, Red = Down)", x=0, font=dict(size=14, color="#14213D")),
+                    yaxis_title="Turnover (₹ Lakhs)",
+                    height=350,
+                    margin=dict(l=16, r=16, t=48, b=32),
+                    xaxis=dict(tickangle=-35),
+                )
+                show_clean_chart(fig_turn, key="intra_turn_chart")

@@ -51,7 +51,7 @@ def render_fixed_clickable_table(
     click_col: str,
     id_col: str,
     table_key: str,
-    page_size: int = 18,
+    page_size: int = 10,
     selected_id: str | None = None,
 ) -> str | None:
     """Render a fixed, non-resizable paginated table where clicking `click_col` selects that row's `id_col`.
