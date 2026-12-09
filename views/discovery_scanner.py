@@ -41,6 +41,7 @@ def _init_state() -> None:
     defaults: dict[str, Any] = {
         "universe": [],
         "universe_label": "",
+        "universe_source": "Both (NSE Emerge + BSE SME)",
         "scanned_bundles": {},
         "selected_symbol": None,
         "custom_search_results": [],
@@ -48,6 +49,32 @@ def _init_state() -> None:
     for k, v in defaults.items():
         if k not in st.session_state:
             st.session_state[k] = v
+
+
+def _save_active_universe(
+    client: ScreenerClient, source: str, label: str, universe: list[UniverseStock]
+) -> None:
+    """Persist the user's active universe selection so browser refreshes keep it."""
+    st.session_state["universe"] = universe
+    st.session_state["universe_label"] = label
+    st.session_state["universe_source"] = source
+    client.cache.set(
+        "active_universe_state",
+        "state",
+        {
+            "source": source,
+            "label": label,
+            "items": [vars(u) for u in universe],
+        },
+    )
+
+
+def _load_active_universe(client: ScreenerClient) -> tuple[str, str, list[UniverseStock]] | None:
+    saved = client.cache.get("active_universe_state", max_age_hours=24.0 * 365.0)
+    if not saved or not saved.get("items"):
+        return None
+    items = [UniverseStock(**row) for row in saved["items"]]
+    return saved.get("source", "Both (NSE Emerge + BSE SME)"), saved.get("label", ""), items
 
 
 def _hydrate_cached_bundles(client: ScreenerClient, universe: list[UniverseStock]) -> None:
@@ -213,24 +240,38 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    # Auto-load cached/live universe on first visit so the screen is never empty
+    # Auto-restore persisted universe (including uploaded Excel/CSV) across browser refreshes
     if not st.session_state["universe"]:
-        with st.spinner("Loading NSE Emerge & BSE SME universe from Screener.in..."):
-            try:
-                uni = client.fetch_universe("Both (NSE Emerge + BSE SME)")
-                st.session_state["universe"] = uni
-                st.session_state["universe_label"] = f"NSE Emerge + BSE SME ({len(uni)})"
-                _hydrate_cached_bundles(client, uni)
-            except Exception as exc:
-                st.warning(f"Could not auto-load SME universe: {exc}")
+        restored = _load_active_universe(client)
+        if restored:
+            r_source, r_label, r_uni = restored
+            st.session_state["universe"] = r_uni
+            st.session_state["universe_label"] = r_label
+            st.session_state["universe_source"] = r_source
+            _hydrate_cached_bundles(client, r_uni)
+        else:
+            with st.spinner("Loading NSE Emerge & BSE SME universe from Screener.in..."):
+                try:
+                    uni = client.fetch_universe("Both (NSE Emerge + BSE SME)")
+                    _save_active_universe(
+                        client,
+                        "Both (NSE Emerge + BSE SME)",
+                        f"NSE Emerge + BSE SME ({len(uni)})",
+                        uni,
+                    )
+                    _hydrate_cached_bundles(client, uni)
+                except Exception as exc:
+                    st.warning(f"Could not auto-load SME universe: {exc}")
 
     # Clean Sidebar
     with st.sidebar:
         st.markdown("### Universe & Scan")
-        source = st.selectbox(
-            "Data Source",
-            ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL", "Upload Excel / CSV"],
-        )
+        source_opts = ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL", "Upload Excel / CSV"]
+        cur_src = st.session_state.get("universe_source", source_opts[0])
+        src_idx = source_opts.index(cur_src) if cur_src in source_opts else 0
+        source = st.selectbox("Data Source", source_opts, index=src_idx)
+        if st.session_state.get("universe_label"):
+            st.caption(f"Active list: **{st.session_state['universe_label']}**")
         custom_url = ""
         uploaded_file = None
         if source == "Custom Screener.in URL":
@@ -251,8 +292,6 @@ def render() -> None:
                     st.warning("Please upload an Excel (.xlsx) or CSV file first.")
                 else:
                     uni = client.parse_uploaded_file(uploaded_file)
-                    st.session_state["universe"] = uni
-                    st.session_state["universe_label"] = f"Upload ({len(uni)})"
                     _hydrate_cached_bundles(client, uni)
                     # Automatically fetch Screener data for uploaded stocks that aren't audited yet (up to 60)
                     to_fetch = [u for u in uni if u.symbol not in st.session_state["scanned_bundles"]][:60]
@@ -266,7 +305,9 @@ def render() -> None:
                             except Exception:
                                 pass
                         pbar.empty()
-                    st.success(f"Loaded and enriched {len(uni)} stocks from file.")
+                    file_label = getattr(uploaded_file, "name", "Upload")
+                    _save_active_universe(client, source, f"{file_label} ({len(uni)})", uni)
+                    st.success(f"Loaded and saved {len(uni)} stocks from {file_label}.")
             else:
                 prog = st.progress(0.0, text="Loading universe...")
                 uni = client.fetch_universe(
@@ -276,8 +317,7 @@ def render() -> None:
                     progress_cb=lambda frac, msg: prog.progress(min(1.0, frac), text=msg),
                 )
                 prog.empty()
-                st.session_state["universe"] = uni
-                st.session_state["universe_label"] = f"{source} ({len(uni)})"
+                _save_active_universe(client, source, f"{source} ({len(uni)})", uni)
                 _hydrate_cached_bundles(client, uni)
 
         st.markdown("---")
