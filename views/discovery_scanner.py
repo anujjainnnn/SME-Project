@@ -361,10 +361,15 @@ def render() -> None:
                 u_view = u_view[u_view["ROCE %"].fillna(-999) >= u_min_roce]
 
             u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
+            uni_cols = [
+                "Symbol", "Company", "Board", "CMP (₹)", "MCap (₹ Cr)", "P/E",
+                "ROCE %", "Sales Qtr (₹ Cr)", "Qtr Sales Var %",
+                "NP Qtr (₹ Cr)", "Qtr Profit Var %", "Screener",
+            ]
             st.caption("Click any row below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
             u_height = min(460, 42 + max(len(u_view), 1) * 35)
             u_event = st.dataframe(
-                u_view,
+                u_view[uni_cols],
                 width="stretch",
                 height=u_height,
                 hide_index=True,
@@ -372,16 +377,18 @@ def render() -> None:
                 on_select="rerun",
                 selection_mode="single-row",
                 column_config={
-                    "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
-                    "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
-                    "CMP (₹)": st.column_config.NumberColumn(format="₹%.2f"),
-                    "MCap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.0f"),
-                    "P/E": st.column_config.NumberColumn(format="%.1f"),
-                    "ROCE %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Qtr Sales Var %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Qtr Profit Var %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Div Yld %": st.column_config.NumberColumn(format="%.2f%%"),
-                    "Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+                    "Symbol": st.column_config.TextColumn("Symbol", width=92),
+                    "Company": st.column_config.TextColumn("Company", width=185),
+                    "Board": st.column_config.TextColumn("Board", width=80),
+                    "CMP (₹)": st.column_config.NumberColumn("CMP (₹)", width=78, format="₹%.1f"),
+                    "MCap (₹ Cr)": st.column_config.NumberColumn("MCap Cr", width=82, format="₹%,.0f"),
+                    "P/E": st.column_config.NumberColumn("P/E", width=56, format="%.1f"),
+                    "ROCE %": st.column_config.NumberColumn("ROCE %", width=68, format="%.1f%%"),
+                    "Sales Qtr (₹ Cr)": st.column_config.NumberColumn("Sales Qtr", width=78, format="%.1f"),
+                    "Qtr Sales Var %": st.column_config.NumberColumn("Sales YoY", width=78, format="%.1f%%"),
+                    "NP Qtr (₹ Cr)": st.column_config.NumberColumn("PAT Qtr", width=72, format="%.1f"),
+                    "Qtr Profit Var %": st.column_config.NumberColumn("PAT YoY", width=76, format="%.1f%%"),
+                    "Screener": st.column_config.LinkColumn("Screener", width=68, display_text="Open ↗"),
                 },
             )
 
@@ -496,13 +503,16 @@ def render() -> None:
                 on_select="rerun",
                 selection_mode="single-row",
                 column_config={
-                    "Industry": st.column_config.TextColumn("Industry", pinned=True, width="medium"),
-                    "Sales Growth %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "OPM %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Wtd Avg ROCE %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Median 1Y Ret %": st.column_config.NumberColumn(format="%.1f%%"),
-                    "Median P/E": st.column_config.NumberColumn(format="%.1f"),
-                    "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+                    "Industry": st.column_config.TextColumn("Industry", width=210),
+                    "Companies": st.column_config.NumberColumn("Firms", width=64),
+                    "Sales Growth %": st.column_config.NumberColumn("Sales Gr %", width=88, format="%.1f%%"),
+                    "OPM %": st.column_config.NumberColumn("OPM %", width=68, format="%.1f%%"),
+                    "Wtd Avg ROCE %": st.column_config.NumberColumn("ROCE %", width=76, format="%.1f%%"),
+                    "Median 1Y Ret %": st.column_config.NumberColumn("1Y Ret %", width=80, format="%.1f%%"),
+                    "Median P/E": st.column_config.NumberColumn("Med P/E", width=72, format="%.1f"),
+                    "Median MCap (₹ Cr)": st.column_config.NumberColumn("Med MCap", width=88, format="₹%,.0f"),
+                    "Total MCap (₹ Cr)": st.column_config.NumberColumn("Tot MCap", width=96, format="₹%,.0f"),
+                    "Screener URL": st.column_config.LinkColumn("Screener", width=68, display_text="Open ↗"),
                 },
             )
 

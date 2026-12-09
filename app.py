@@ -39,11 +39,14 @@ st.markdown(
         opacity: 0 !important;
         pointer-events: none !important;
     }
-    /* Crisp institutional border around tables */
+    /* Crisp institutional border around tables, no resize handles */
     [data-testid="stDataFrame"] {
         border: 1px solid #E2DFD7;
         border-radius: 6px;
         overflow: hidden;
+    }
+    [data-testid="stDataFrameResizable"] {
+        resize: none !important;
     }
     .ed-eyebrow {
         font-family: 'Inter', sans-serif;
