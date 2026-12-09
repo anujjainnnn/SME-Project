@@ -426,17 +426,24 @@ def render() -> None:
 
     if run_deep and target_batch:
         pbar = st.progress(0.0, text="Auditing SMEs on Screener.in...")
-        new_bundles = dict(st.session_state["scanned_bundles"])
+        succeeded = 0
+        failed_syms: list[str] = []
         for idx, item in enumerate(target_batch, start=1):
             pbar.progress(idx / len(target_batch), text=f"Auditing {idx}/{len(target_batch)}: {item.name} ({item.symbol})")
             try:
                 b = scan_single_company(client, item, chart_days=365)
-                new_bundles[b.symbol] = b
+                st.session_state["scanned_bundles"][b.symbol] = b
+                succeeded += 1
             except Exception:
-                pass
+                failed_syms.append(item.symbol)
         pbar.empty()
-        st.session_state["scanned_bundles"] = new_bundles
-        st.rerun()
+        if failed_syms:
+            st.warning(
+                f"Audited {succeeded} SMEs; {len(failed_syms)} skipped due to Screener rate limit / fetch error "
+                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''}). Click Run Deep Audit again to retry skipped ones."
+            )
+        else:
+            st.rerun()
 
     tab_uni, tab_lead, tab_ind, tab_matrix, tab_deep, tab_wl = st.tabs(
         [

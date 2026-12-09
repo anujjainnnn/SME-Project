@@ -145,14 +145,16 @@ class ScreenerClient:
         self._last_req_ts = 0.0
 
     def _get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
-        for attempt in range(4):
+        for attempt in range(5):
             elapsed = time.monotonic() - self._last_req_ts
             if elapsed < self.min_interval:
                 time.sleep(self.min_interval - elapsed)
             self._last_req_ts = time.monotonic()
             resp = self.session.get(url, params=params, timeout=20)
             if resp.status_code == 429:
-                time.sleep(1.5 * (attempt + 1))
+                retry_after = resp.headers.get("Retry-After")
+                wait_sec = float(retry_after) if (retry_after and retry_after.isdigit()) else (2.5 * (2 ** attempt))
+                time.sleep(min(wait_sec, 20.0))
                 continue
             resp.raise_for_status()
             return resp
