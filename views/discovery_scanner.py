@@ -24,6 +24,7 @@ from sme_scanner.scorer import (
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from views.company_dossier import render_screener_dossier
+from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
@@ -361,40 +362,30 @@ def render() -> None:
                 u_view = u_view[u_view["ROCE %"].fillna(-999) >= u_min_roce]
 
             u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
-            uni_cols = [
-                "Symbol", "Company", "Board", "CMP (₹)", "MCap (₹ Cr)", "P/E",
-                "ROCE %", "Sales Qtr (₹ Cr)", "Qtr Sales Var %",
-                "NP Qtr (₹ Cr)", "Qtr Profit Var %", "Screener",
+            st.caption("Click any company name below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
+            uni_cols_spec = [
+                {"key": "Symbol", "label": "Symbol", "weight": 0.95, "fmt": "str", "align": "left"},
+                {"key": "Company", "label": "Company", "weight": 2.25, "fmt": "str", "align": "left"},
+                {"key": "Board", "label": "Board", "weight": 0.85, "fmt": "str", "align": "left"},
+                {"key": "CMP (₹)", "label": "CMP", "weight": 0.8, "fmt": "rs", "align": "right"},
+                {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.85, "fmt": "cr", "align": "right"},
+                {"key": "P/E", "label": "P/E", "weight": 0.6, "fmt": "1f", "align": "right"},
+                {"key": "ROCE %", "label": "ROCE", "weight": 0.7, "fmt": "pct", "align": "right"},
+                {"key": "Sales Qtr (₹ Cr)", "label": "Sales Qtr", "weight": 0.8, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Sales Var %", "label": "Sales YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "NP Qtr (₹ Cr)", "label": "PAT Qtr", "weight": 0.75, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
             ]
-            st.caption("Click any row below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
-            u_height = min(460, 42 + max(len(u_view), 1) * 35)
-            u_event = st.dataframe(
-                u_view[uni_cols],
-                width="stretch",
-                height=u_height,
-                hide_index=True,
-                key="uni_table_select",
-                on_select="rerun",
-                selection_mode="single-row",
-                column_config={
-                    "Symbol": st.column_config.TextColumn("Symbol", width=92),
-                    "Company": st.column_config.TextColumn("Company", width=185),
-                    "Board": st.column_config.TextColumn("Board", width=80),
-                    "CMP (₹)": st.column_config.NumberColumn("CMP (₹)", width=78, format="₹%.1f"),
-                    "MCap (₹ Cr)": st.column_config.NumberColumn("MCap Cr", width=82, format="₹%,.0f"),
-                    "P/E": st.column_config.NumberColumn("P/E", width=56, format="%.1f"),
-                    "ROCE %": st.column_config.NumberColumn("ROCE %", width=68, format="%.1f%%"),
-                    "Sales Qtr (₹ Cr)": st.column_config.NumberColumn("Sales Qtr", width=78, format="%.1f"),
-                    "Qtr Sales Var %": st.column_config.NumberColumn("Sales YoY", width=78, format="%.1f%%"),
-                    "NP Qtr (₹ Cr)": st.column_config.NumberColumn("PAT Qtr", width=72, format="%.1f"),
-                    "Qtr Profit Var %": st.column_config.NumberColumn("PAT YoY", width=76, format="%.1f%%"),
-                    "Screener": st.column_config.LinkColumn("Screener", width=68, display_text="Open ↗"),
-                },
+            clicked_sym = render_fixed_clickable_table(
+                df=u_view,
+                columns=uni_cols_spec,
+                click_col="Company",
+                id_col="Symbol",
+                table_key="uni_fixed_tbl",
+                page_size=18,
             )
 
-            sel_rows = u_event.selection.rows if u_event and hasattr(u_event, "selection") else []
-            if sel_rows:
-                clicked_sym = u_view.iloc[sel_rows[0]]["Symbol"]
+            if clicked_sym:
                 match_u = next((x for x in universe if x.symbol == clicked_sym), None)
                 if match_u:
                     if clicked_sym not in st.session_state["scanned_bundles"]:
@@ -423,47 +414,43 @@ def render() -> None:
             if view_df.empty:
                 st.warning("No audited SMEs matched the active rules. Switch to **All Audited** above or relax a rule in the sidebar.")
             else:
-                display_cols = [
-                    "Symbol", "Company", "Board", "Sector", "Techno-Funda", "Grade",
-                    "Funda Score", "Tech Score", "Setup", "CMP (₹)", "MCap (₹ Cr)",
-                    "P/E", "ROCE %", "Sales Gr %", "PAT Gr %", "D/E", "CFO/PAT",
-                    "Promoter %", "RSI (14)", "vs 20DEMA %", "vs 200DEMA %",
-                    "From 52W High %", "From ATH %", "Deliv 20D %", "Turnover 20D (₹L)",
-                    "Red Flags", "Screener URL",
+                st.caption("Click any company name below to open its full Screener dossier.")
+                lead_cols_spec = [
+                    {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                    {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
+                    {"key": "Techno-Funda", "label": "Score", "weight": 0.65, "fmt": "1f", "align": "right"},
+                    {"key": "Grade", "label": "Grd", "weight": 0.45, "fmt": "str", "align": "left"},
+                    {"key": "Setup", "label": "Setup", "weight": 1.25, "fmt": "str", "align": "left"},
+                    {"key": "CMP (₹)", "label": "CMP", "weight": 0.75, "fmt": "rs", "align": "right"},
+                    {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
+                    {"key": "D/E", "label": "D/E", "weight": 0.55, "fmt": "1f", "align": "right"},
+                    {"key": "CFO/PAT", "label": "CFO/PAT", "weight": 0.7, "fmt": "1f", "align": "right"},
+                    {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
+                    {"key": "RSI (14)", "label": "RSI", "weight": 0.55, "fmt": "1f", "align": "right"},
+                    {"key": "From 52W High %", "label": "52W High", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
+                    {"key": "Red Flags", "label": "Flags", "weight": 0.5, "fmt": "int", "align": "right"},
                 ]
-                st.caption("Click any row to open its full Screener dossier below.")
-                l_height = min(460, 42 + max(len(view_df), 1) * 35)
-                l_event = st.dataframe(
-                    view_df[display_cols],
-                    width="stretch",
-                    height=l_height,
-                    hide_index=True,
-                    key="lead_table_select",
-                    on_select="rerun",
-                    selection_mode="single-row",
-                    column_config={
-                        "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
-                        "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
-                        "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
-                        "Techno-Funda": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
-                    },
+                clicked_lead = render_fixed_clickable_table(
+                    df=view_df,
+                    columns=lead_cols_spec,
+                    click_col="Company",
+                    id_col="Symbol",
+                    table_key="lead_fixed_tbl",
+                    page_size=18,
                 )
                 ex1, ex2 = st.columns([1, 1])
                 ex1.download_button("Download CSV", data=view_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
                 ex2.download_button("Download Excel", data=_to_excel_bytes(view_df), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
 
-                l_rows = l_event.selection.rows if l_event and hasattr(l_event, "selection") else []
-                if l_rows:
-                    clicked_sym = view_df.iloc[l_rows[0]]["Symbol"]
-                    if clicked_sym in bundles:
-                        st.session_state["selected_symbol"] = clicked_sym
-                        render_screener_dossier(
-                            client=client,
-                            bundle=bundles[clicked_sym],
-                            funda_weight=funda_weight,
-                            watchlist_store=watchlist_store,
-                            key_prefix="lead_dos",
-                        )
+                if clicked_lead and clicked_lead in bundles:
+                    st.session_state["selected_symbol"] = clicked_lead
+                    render_screener_dossier(
+                        client=client,
+                        bundle=bundles[clicked_lead],
+                        funda_weight=funda_weight,
+                        watchlist_store=watchlist_store,
+                        key_prefix="lead_dos",
+                    )
 
     # ---------------- TAB 3: INDUSTRY ----------------
     with tab_ind:
@@ -488,32 +475,25 @@ def render() -> None:
                 ind_view = ind_view[ind_view["Industry"].str.lower().str.contains(ind_q.strip().lower(), na=False)]
             ind_view = ind_view.sort_values(ind_sort, ascending=False, na_position="last").reset_index(drop=True)
 
-            disp_ind_cols = [
-                "Industry", "Companies", "Sales Growth %", "OPM %",
-                "Wtd Avg ROCE %", "Median 1Y Ret %", "Median P/E",
-                "Median MCap (₹ Cr)", "Total MCap (₹ Cr)", "Screener URL",
+            st.caption("Click any industry name below to inspect all listed companies & SMEs inside that industry.")
+            ind_cols_spec = [
+                {"key": "Industry", "label": "Industry", "weight": 2.4, "fmt": "str", "align": "left"},
+                {"key": "Companies", "label": "Firms", "weight": 0.6, "fmt": "int", "align": "right"},
+                {"key": "Sales Growth %", "label": "Sales Gr", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "OPM %", "label": "OPM", "weight": 0.7, "fmt": "pct", "align": "right"},
+                {"key": "Wtd Avg ROCE %", "label": "ROCE", "weight": 0.75, "fmt": "pct", "align": "right"},
+                {"key": "Median 1Y Ret %", "label": "1Y Ret", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "Median P/E", "label": "Med P/E", "weight": 0.75, "fmt": "1f", "align": "right"},
+                {"key": "Median MCap (₹ Cr)", "label": "Med MCap", "weight": 0.9, "fmt": "cr", "align": "right"},
+                {"key": "Total MCap (₹ Cr)", "label": "Tot MCap", "weight": 1.0, "fmt": "cr", "align": "right"},
             ]
-            st.caption("Click any industry row below to inspect all listed companies & SMEs inside that industry.")
-            ind_event = st.dataframe(
-                ind_view[disp_ind_cols],
-                width="stretch",
-                height=min(420, 42 + max(len(ind_view), 1) * 35),
-                hide_index=True,
-                key="industry_table_select",
-                on_select="rerun",
-                selection_mode="single-row",
-                column_config={
-                    "Industry": st.column_config.TextColumn("Industry", width=210),
-                    "Companies": st.column_config.NumberColumn("Firms", width=64),
-                    "Sales Growth %": st.column_config.NumberColumn("Sales Gr %", width=88, format="%.1f%%"),
-                    "OPM %": st.column_config.NumberColumn("OPM %", width=68, format="%.1f%%"),
-                    "Wtd Avg ROCE %": st.column_config.NumberColumn("ROCE %", width=76, format="%.1f%%"),
-                    "Median 1Y Ret %": st.column_config.NumberColumn("1Y Ret %", width=80, format="%.1f%%"),
-                    "Median P/E": st.column_config.NumberColumn("Med P/E", width=72, format="%.1f"),
-                    "Median MCap (₹ Cr)": st.column_config.NumberColumn("Med MCap", width=88, format="₹%,.0f"),
-                    "Total MCap (₹ Cr)": st.column_config.NumberColumn("Tot MCap", width=96, format="₹%,.0f"),
-                    "Screener URL": st.column_config.LinkColumn("Screener", width=68, display_text="Open ↗"),
-                },
+            picked_ind_name = render_fixed_clickable_table(
+                df=ind_view,
+                columns=ind_cols_spec,
+                click_col="Industry",
+                id_col="Industry",
+                table_key="ind_fixed_tbl",
+                page_size=15,
             )
 
             # Industry Tailwind Chart
@@ -536,9 +516,8 @@ def render() -> None:
                 st.plotly_chart(fig_ind, width="stretch", key="ind_tailwind_chart")
 
             # Drill into clicked Industry
-            ind_sel = ind_event.selection.rows if ind_event and hasattr(ind_event, "selection") else []
-            if ind_sel:
-                picked_ind = ind_view.iloc[ind_sel[0]]
+            if picked_ind_name and picked_ind_name in set(ind_view["Industry"]):
+                picked_ind = ind_view[ind_view["Industry"] == picked_ind_name].iloc[0]
                 st.markdown(f"#### Companies in **{picked_ind['Industry']}**")
                 sme_map = {u.symbol: u.exchange_board for u in universe}
                 with st.spinner(f"Fetching companies in {picked_ind['Industry']}..."):
@@ -561,7 +540,6 @@ def render() -> None:
                             "ROCE %": c.roce_pct,
                             "Qtr Sales Var %": c.qtr_sales_var_pct,
                             "Qtr Profit Var %": c.qtr_profit_var_pct,
-                            "Screener": f"{BASE_URL}{c.url_path}",
                             "_url_path": c.url_path,
                         }
                     )
@@ -570,25 +548,28 @@ def render() -> None:
                     st.info("No SME stocks found in this industry (uncheck 'SME Board Stocks Only' to see all mainboard & small-cap peers).")
                 else:
                     co_df = co_df.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
-                    st.caption("Click any company row below to open its full Screener dossier.")
-                    co_event = st.dataframe(
-                        co_df.drop(columns=["_url_path"]),
-                        width="stretch",
-                        height=min(400, 42 + max(len(co_df), 1) * 35),
-                        hide_index=True,
-                        key="ind_company_select",
-                        on_select="rerun",
-                        selection_mode="single-row",
-                        column_config={
-                            "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
-                            "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
-                            "Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
-                        },
+                    st.caption("Click any company name below to open its full Screener dossier.")
+                    ind_co_cols_spec = [
+                        {"key": "Symbol", "label": "Symbol", "weight": 0.95, "fmt": "str", "align": "left"},
+                        {"key": "Company", "label": "Company", "weight": 2.25, "fmt": "str", "align": "left"},
+                        {"key": "Board", "label": "Board", "weight": 0.85, "fmt": "str", "align": "left"},
+                        {"key": "CMP (₹)", "label": "CMP", "weight": 0.8, "fmt": "rs", "align": "right"},
+                        {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.9, "fmt": "cr", "align": "right"},
+                        {"key": "P/E", "label": "P/E", "weight": 0.6, "fmt": "1f", "align": "right"},
+                        {"key": "ROCE %", "label": "ROCE", "weight": 0.75, "fmt": "pct", "align": "right"},
+                        {"key": "Qtr Sales Var %", "label": "Sales YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                        {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                    ]
+                    c_sym = render_fixed_clickable_table(
+                        df=co_df,
+                        columns=ind_co_cols_spec,
+                        click_col="Company",
+                        id_col="Symbol",
+                        table_key="ind_co_fixed_tbl",
+                        page_size=15,
                     )
-                    co_sel = co_event.selection.rows if co_event and hasattr(co_event, "selection") else []
-                    if co_sel:
-                        c_row = co_df.iloc[co_sel[0]]
-                        c_sym = c_row["Symbol"]
+                    if c_sym and c_sym in set(co_df["Symbol"]):
+                        c_row = co_df[co_df["Symbol"] == c_sym].iloc[0]
                         if c_sym not in st.session_state["scanned_bundles"]:
                             u_obj = UniverseStock(
                                 screener_id="",

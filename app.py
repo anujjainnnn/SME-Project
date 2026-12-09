@@ -48,6 +48,42 @@ st.markdown(
     [data-testid="stDataFrameResizable"] {
         resize: none !important;
     }
+    /* Fixed editorial table styling */
+    .ft-hdr {
+        background: #F8F7F4;
+        color: #475569;
+        font-size: 0.74rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 0.42rem 0.35rem;
+        border-top: 1px solid #E2DFD7;
+        border-bottom: 1.5px solid #D6D3CD;
+        white-space: nowrap;
+    }
+    .ft-cell {
+        font-size: 0.85rem;
+        padding: 0.28rem 0.35rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .ft-divider {
+        border-bottom: 1px solid #F1EFEA;
+        margin: 0.08rem 0 0.14rem 0;
+    }
+    button[data-testid="stBaseButton-tertiary"] {
+        padding: 0.12rem 0.25rem !important;
+        min-height: 0 !important;
+        color: #1D4ED8 !important;
+        font-weight: 500 !important;
+        font-size: 0.85rem !important;
+        justify-content: flex-start !important;
+    }
+    button[data-testid="stBaseButton-tertiary"]:hover {
+        text-decoration: underline !important;
+        color: #14213D !important;
+    }
     .ed-eyebrow {
         font-family: 'Inter', sans-serif;
         font-size: 0.74rem;
