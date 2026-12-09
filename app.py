@@ -30,9 +30,14 @@ st.markdown(
         padding-top: 1.1rem;
         padding-bottom: 2rem;
     }
-    /* Hide Streamlit's floating dataframe / chart hover toolbar globally */
-    [data-testid="stElementToolbar"] {
+    /* Hide Streamlit's floating dataframe / element hover toolbar everywhere */
+    [data-testid="stElementToolbar"],
+    [data-testid="stElementToolbarButtonContainer"],
+    .stElementToolbar {
         display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
     }
     /* Crisp institutional border around tables */
     [data-testid="stDataFrame"] {
