@@ -277,7 +277,17 @@ def render() -> None:
         k3.metric("Shortlisted / Under Review / Rated", int(tracker_df["Watch Status"].isin(["Shortlisted", "Under Review", "Rated"]).sum()) if not tracker_df.empty else 0)
         k4.metric("Watch Flags", int((tracker_df["Watch Status"] == "Watch Flag").sum()) if not tracker_df.empty else 0)
 
-        st.dataframe(tracker_df, width="stretch", height=420, hide_index=True, column_config={"Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗")})
+        st.dataframe(
+            tracker_df,
+            width="stretch",
+            height=min(460, 42 + max(len(tracker_df), 1) * 35),
+            hide_index=True,
+            column_config={
+                "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
+                "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
+                "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+            },
+        )
 
         if not tracker_df.empty:
             u1, u2, u3, u4 = st.columns([1.4, 1.2, 2, 1])

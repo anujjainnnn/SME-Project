@@ -302,28 +302,28 @@ def render_screener_dossier(
 
         with d_tabs[2]:
             qdf = _table_dict_to_df(bundle.raw_tables.get("quarters", {}))
-            st.dataframe(qdf, width="stretch", hide_index=True, key=f"{key_prefix}_q_{bundle.symbol}") if not qdf.empty else st.caption("No quarterly/half-yearly data.")
+            st.dataframe(qdf, width="stretch", hide_index=True, key=f"{key_prefix}_q_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not qdf.empty else st.caption("No quarterly/half-yearly data.")
 
         with d_tabs[3]:
             render_financial_charts(bundle, key_prefix=key_prefix)
             pldf = _table_dict_to_df(bundle.raw_tables.get("profit-loss", {}))
-            st.dataframe(pldf, width="stretch", hide_index=True, key=f"{key_prefix}_pl_{bundle.symbol}") if not pldf.empty else st.caption("No P&L data.")
+            st.dataframe(pldf, width="stretch", hide_index=True, key=f"{key_prefix}_pl_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not pldf.empty else st.caption("No P&L data.")
 
         with d_tabs[4]:
             bsdf = _table_dict_to_df(bundle.raw_tables.get("balance-sheet", {}))
-            st.dataframe(bsdf, width="stretch", hide_index=True, key=f"{key_prefix}_bs_{bundle.symbol}") if not bsdf.empty else st.caption("No Balance Sheet data.")
+            st.dataframe(bsdf, width="stretch", hide_index=True, key=f"{key_prefix}_bs_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not bsdf.empty else st.caption("No Balance Sheet data.")
 
         with d_tabs[5]:
             cfdf = _table_dict_to_df(bundle.raw_tables.get("cash-flow", {}))
-            st.dataframe(cfdf, width="stretch", hide_index=True, key=f"{key_prefix}_cf_{bundle.symbol}") if not cfdf.empty else st.caption("No Cash Flow data.")
+            st.dataframe(cfdf, width="stretch", hide_index=True, key=f"{key_prefix}_cf_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not cfdf.empty else st.caption("No Cash Flow data.")
 
         with d_tabs[6]:
             ratdf = _table_dict_to_df(bundle.raw_tables.get("ratios", {}))
-            st.dataframe(ratdf, width="stretch", hide_index=True, key=f"{key_prefix}_rat_{bundle.symbol}") if not ratdf.empty else st.caption("No Ratios data.")
+            st.dataframe(ratdf, width="stretch", hide_index=True, key=f"{key_prefix}_rat_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not ratdf.empty else st.caption("No Ratios data.")
 
         with d_tabs[7]:
             shpdf = _table_dict_to_df(bundle.raw_tables.get("shareholding", {}))
-            st.dataframe(shpdf, width="stretch", hide_index=True, key=f"{key_prefix}_shp_{bundle.symbol}") if not shpdf.empty else st.caption("No Shareholding data.")
+            st.dataframe(shpdf, width="stretch", hide_index=True, key=f"{key_prefix}_shp_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not shpdf.empty else st.caption("No Shareholding data.")
 
         with d_tabs[8]:
             ctx = fetch_research_context(client, bundle.url_path)

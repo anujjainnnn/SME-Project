@@ -136,15 +136,17 @@ def render() -> None:
                 "From 52W High %", "30D Ret %", "365D Ret %", "Screener URL",
             ]
             st.caption("Click any row below to open its full Screener-style dossier.")
+            i_height = min(460, 42 + max(len(show_df), 1) * 35)
             i_event = st.dataframe(
                 show_df[cols_order],
                 width="stretch",
-                height=420,
+                height=i_height,
                 hide_index=True,
                 key="intra_table_select",
                 on_select="rerun",
                 selection_mode="single-row",
                 column_config={
+                    "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
                     "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
                     "Intraday Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
                     "Day Range %": st.column_config.ProgressColumn("Day Range", min_value=0, max_value=100, format="%.0f%%"),
@@ -209,9 +211,11 @@ def render() -> None:
             st.dataframe(
                 audit_df[c_cols],
                 width="stretch",
-                height=420,
+                height=min(460, 42 + max(len(audit_df), 1) * 35),
                 hide_index=True,
                 column_config={
+                    "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
+                    "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
                     "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
                     score_col: st.column_config.ProgressColumn("Pulse Score", min_value=0, max_value=100, format="%.1f"),
                 },

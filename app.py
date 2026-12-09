@@ -30,6 +30,16 @@ st.markdown(
         padding-top: 1.1rem;
         padding-bottom: 2rem;
     }
+    /* Hide Streamlit's floating dataframe / chart hover toolbar globally */
+    [data-testid="stElementToolbar"] {
+        display: none !important;
+    }
+    /* Crisp institutional border around tables */
+    [data-testid="stDataFrame"] {
+        border: 1px solid #E2DFD7;
+        border-radius: 6px;
+        overflow: hidden;
+    }
     .ed-eyebrow {
         font-family: 'Inter', sans-serif;
         font-size: 0.74rem;

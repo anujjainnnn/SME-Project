@@ -361,15 +361,27 @@ def render() -> None:
 
             u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
             st.caption("Click any row below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
+            u_height = min(460, 42 + max(len(u_view), 1) * 35)
             u_event = st.dataframe(
                 u_view,
                 width="stretch",
-                height=420,
+                height=u_height,
                 hide_index=True,
                 key="uni_table_select",
                 on_select="rerun",
                 selection_mode="single-row",
-                column_config={"Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗")},
+                column_config={
+                    "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
+                    "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
+                    "CMP (₹)": st.column_config.NumberColumn(format="₹%.2f"),
+                    "MCap (₹ Cr)": st.column_config.NumberColumn(format="₹%,.0f"),
+                    "P/E": st.column_config.NumberColumn(format="%.1f"),
+                    "ROCE %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Qtr Sales Var %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Qtr Profit Var %": st.column_config.NumberColumn(format="%.1f%%"),
+                    "Div Yld %": st.column_config.NumberColumn(format="%.2f%%"),
+                    "Screener": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
+                },
             )
 
             sel_rows = u_event.selection.rows if u_event and hasattr(u_event, "selection") else []
@@ -412,15 +424,18 @@ def render() -> None:
                     "Red Flags", "Screener URL",
                 ]
                 st.caption("Click any row to open its full Screener dossier below.")
+                l_height = min(460, 42 + max(len(view_df), 1) * 35)
                 l_event = st.dataframe(
                     view_df[display_cols],
                     width="stretch",
-                    height=420,
+                    height=l_height,
                     hide_index=True,
                     key="lead_table_select",
                     on_select="rerun",
                     selection_mode="single-row",
                     column_config={
+                        "Symbol": st.column_config.TextColumn("Symbol", pinned=True, width="small"),
+                        "Company": st.column_config.TextColumn("Company", pinned=True, width="medium"),
                         "Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗"),
                         "Techno-Funda": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.1f"),
                     },
