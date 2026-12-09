@@ -393,26 +393,42 @@ def render() -> None:
 
     # Prominent Quick Audit Bar right on the main canvas
     with st.container(border=True):
-        a1, a2, a3, a4, a5 = st.columns([1.3, 1.1, 1.1, 1.1, 1.4])
+        a1, a2, a3, a4, a5, a6 = st.columns([1.15, 0.95, 0.95, 0.9, 0.85, 1.45])
         pre_sort = a1.selectbox("Audit Priority", ["ROCE %", "Qtr Profit Growth %", "Qtr Sales Growth %", "Market Cap", "Default"])
         pre_roce = a2.number_input("Pre Min ROCE %", -100.0, 60.0, 12.0, 2.0)
         pre_mcap = a3.number_input("Pre Min MCap (Cr)", 0.0, 10000.0, 25.0, 25.0)
-        scan_n = a4.number_input("Batch Size", 5, 200, 25, 5)
-        pre_matches = _prefilter_universe(universe, pre_mcap, 50000.0, pre_roce, 500.0, pre_sort)
+        scan_n = a4.number_input("Batch Size", 5, max(1000, len(universe)), 50, 25)
         with a5:
-            st.markdown("<div style='height:1.65rem'></div>", unsafe_allow_html=True)
+            st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+            audit_all_flag = st.checkbox("Audit All", value=False, help="Audit all remaining un-audited SMEs matching pre-filters (set ROCE=-100 & MCap=0 for every SME).")
+
+        pre_matches = _prefilter_universe(universe, pre_mcap, 50000.0, pre_roce, 500.0, pre_sort)
+        pending_matches = [u for u in pre_matches if u.symbol not in bundles]
+        target_batch = pending_matches if audit_all_flag else pending_matches[: int(scan_n)]
+
+        with a6:
+            st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+            btn_lbl = (
+                f"Run Deep Audit ({len(target_batch)} Remaining)"
+                if pending_matches
+                else "All Matching SMEs Audited ✓"
+            )
             run_deep = st.button(
-                f"Run Deep Audit ({min(len(pre_matches), int(scan_n))} SMEs)",
+                btn_lbl,
                 type="primary",
+                disabled=len(target_batch) == 0,
                 width="stretch",
             )
+        st.caption(
+            f"Matching pre-filters: **{len(pre_matches)}** · Already audited: **{len(pre_matches) - len(pending_matches)}** · Remaining: **{len(pending_matches)}** "
+            "(each stock is cached immediately in SQLite so progress is saved across batches)."
+        )
 
-    if run_deep and pre_matches:
-        batch = pre_matches[: int(scan_n)]
+    if run_deep and target_batch:
         pbar = st.progress(0.0, text="Auditing SMEs on Screener.in...")
         new_bundles = dict(st.session_state["scanned_bundles"])
-        for idx, item in enumerate(batch, start=1):
-            pbar.progress(idx / len(batch), text=f"Auditing {idx}/{len(batch)}: {item.name} ({item.symbol})")
+        for idx, item in enumerate(target_batch, start=1):
+            pbar.progress(idx / len(target_batch), text=f"Auditing {idx}/{len(target_batch)}: {item.name} ({item.symbol})")
             try:
                 b = scan_single_company(client, item, chart_days=365)
                 new_bundles[b.symbol] = b
