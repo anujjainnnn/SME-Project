@@ -33,7 +33,7 @@ def _table_dict_to_df(tbl: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
-def render_price_chart(bundle: CompanyFullData) -> None:
+def render_price_chart(bundle: CompanyFullData, key_prefix: str = "dos") -> None:
     df = compute_technical_dataframe(bundle.chart_df_records)
     if df.empty:
         st.info("No daily price chart data returned by Screener.in for this company.")
@@ -117,10 +117,10 @@ def render_price_chart(bundle: CompanyFullData) -> None:
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         hovermode="x unified",
     )
-    st.plotly_chart(fig, width="stretch")
+    st.plotly_chart(fig, width="stretch", key=f"{key_prefix}_price_chart_{bundle.symbol}")
 
 
-def render_financial_charts(bundle: CompanyFullData) -> None:
+def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") -> None:
     pl = bundle.raw_tables.get("profit-loss", {})
     cf = bundle.raw_tables.get("cash-flow", {})
     rat = bundle.raw_tables.get("ratios", {})
@@ -148,7 +148,7 @@ def render_financial_charts(bundle: CompanyFullData) -> None:
                 margin=dict(l=20, r=20, t=40, b=20),
                 legend=dict(orientation="h", y=-0.22),
             )
-            st.plotly_chart(fig_pl, width="stretch")
+            st.plotly_chart(fig_pl, width="stretch", key=f"{key_prefix}_pl_chart_{bundle.symbol}")
 
     with col2:
         cf_cols = cf.get("columns", [])
@@ -167,7 +167,7 @@ def render_financial_charts(bundle: CompanyFullData) -> None:
                 margin=dict(l=20, r=20, t=40, b=20),
                 legend=dict(orientation="h", y=-0.22),
             )
-            st.plotly_chart(fig_cf, width="stretch")
+            st.plotly_chart(fig_cf, width="stretch", key=f"{key_prefix}_cf_chart_{bundle.symbol}")
 
     rat_cols = rat.get("columns", [])
     deb_row = next((r for r in rat.get("rows", []) if r["label"].lower().startswith("debtor days")), None)
@@ -185,7 +185,7 @@ def render_financial_charts(bundle: CompanyFullData) -> None:
             margin=dict(l=20, r=20, t=40, b=20),
             legend=dict(orientation="h", y=-0.25),
         )
-        st.plotly_chart(fig_wc, width="stretch")
+        st.plotly_chart(fig_wc, width="stretch", key=f"{key_prefix}_wc_chart_{bundle.symbol}")
 
 
 def render_screener_dossier(
@@ -277,7 +277,7 @@ def render_screener_dossier(
         )
 
         with d_tabs[0]:
-            render_price_chart(bundle)
+            render_price_chart(bundle, key_prefix=key_prefix)
 
         with d_tabs[1]:
             fl1, fl2 = st.columns(2)
@@ -302,28 +302,28 @@ def render_screener_dossier(
 
         with d_tabs[2]:
             qdf = _table_dict_to_df(bundle.raw_tables.get("quarters", {}))
-            st.dataframe(qdf, width="stretch", hide_index=True) if not qdf.empty else st.caption("No quarterly/half-yearly data.")
+            st.dataframe(qdf, width="stretch", hide_index=True, key=f"{key_prefix}_q_{bundle.symbol}") if not qdf.empty else st.caption("No quarterly/half-yearly data.")
 
         with d_tabs[3]:
-            render_financial_charts(bundle)
+            render_financial_charts(bundle, key_prefix=key_prefix)
             pldf = _table_dict_to_df(bundle.raw_tables.get("profit-loss", {}))
-            st.dataframe(pldf, width="stretch", hide_index=True) if not pldf.empty else st.caption("No P&L data.")
+            st.dataframe(pldf, width="stretch", hide_index=True, key=f"{key_prefix}_pl_{bundle.symbol}") if not pldf.empty else st.caption("No P&L data.")
 
         with d_tabs[4]:
             bsdf = _table_dict_to_df(bundle.raw_tables.get("balance-sheet", {}))
-            st.dataframe(bsdf, width="stretch", hide_index=True) if not bsdf.empty else st.caption("No Balance Sheet data.")
+            st.dataframe(bsdf, width="stretch", hide_index=True, key=f"{key_prefix}_bs_{bundle.symbol}") if not bsdf.empty else st.caption("No Balance Sheet data.")
 
         with d_tabs[5]:
             cfdf = _table_dict_to_df(bundle.raw_tables.get("cash-flow", {}))
-            st.dataframe(cfdf, width="stretch", hide_index=True) if not cfdf.empty else st.caption("No Cash Flow data.")
+            st.dataframe(cfdf, width="stretch", hide_index=True, key=f"{key_prefix}_cf_{bundle.symbol}") if not cfdf.empty else st.caption("No Cash Flow data.")
 
         with d_tabs[6]:
             ratdf = _table_dict_to_df(bundle.raw_tables.get("ratios", {}))
-            st.dataframe(ratdf, width="stretch", hide_index=True) if not ratdf.empty else st.caption("No Ratios data.")
+            st.dataframe(ratdf, width="stretch", hide_index=True, key=f"{key_prefix}_rat_{bundle.symbol}") if not ratdf.empty else st.caption("No Ratios data.")
 
         with d_tabs[7]:
             shpdf = _table_dict_to_df(bundle.raw_tables.get("shareholding", {}))
-            st.dataframe(shpdf, width="stretch", hide_index=True) if not shpdf.empty else st.caption("No Shareholding data.")
+            st.dataframe(shpdf, width="stretch", hide_index=True, key=f"{key_prefix}_shp_{bundle.symbol}") if not shpdf.empty else st.caption("No Shareholding data.")
 
         with d_tabs[8]:
             ctx = fetch_research_context(client, bundle.url_path)
@@ -335,6 +335,7 @@ def render_screener_dossier(
                     peers_df,
                     width="stretch",
                     hide_index=True,
+                    key=f"{key_prefix}_peers_{bundle.symbol}",
                     column_config={"Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗")},
                 )
 
