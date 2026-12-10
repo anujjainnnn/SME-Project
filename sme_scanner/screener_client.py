@@ -388,7 +388,7 @@ class ScreenerClient:
                     symbol=symbol,
                     name=name or symbol,
                     url_path=url_path,
-                    exchange_board="Custom-Upload",
+                    exchange_board="Mainboard",
                     cmp=parse_number(row.get(cols_lower.get("current price", ""), None)),
                     pe=parse_number(row.get(cols_lower.get("price to earning", ""), None)),
                     market_cap_cr=parse_number(
