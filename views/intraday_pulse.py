@@ -27,7 +27,7 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _get_screener_client() -> ScreenerClient:
+def _get_screener_client(_ver: int = 3) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
@@ -169,7 +169,8 @@ def render() -> None:
                 render_screener_dossier(client=client, bundle=b, watchlist_store=WatchlistStore(), key_prefix="intra_dos")
             dl1, dl2 = st.columns([1, 1])
             dl1.download_button("Download Intraday CSV", data=show_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_intraday_{datetime.now().strftime('%Y%m%d_%H%M')}.csv", mime="text/csv", width="stretch")
-            tv_intra_txt = build_tradingview_watchlist_text(show_df, default_board="NSE-SME")
+            bse_id_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
+            tv_intra_txt = build_tradingview_watchlist_text(show_df, default_board="NSE-SME", bse_id_map=bse_id_map)
             dl2.download_button(
                 "Download TradingView (.txt)",
                 data=tv_intra_txt.encode("utf-8"),

@@ -13,7 +13,7 @@ import streamlit as st
 
 from sme_scanner.models import CompanyFullData
 from sme_scanner.research_pipeline import fetch_research_context
-from sme_scanner.scorer import WatchlistStore
+from sme_scanner.scorer import WatchlistStore, resolve_display_symbol
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from sme_scanner.technical import compute_technical_dataframe
 
@@ -320,7 +320,7 @@ def render_screener_dossier(
         # Header Bar
         h1, h2, h3 = st.columns([3.2, 1, 1])
         with h1:
-            st.markdown(f"## {bundle.name} (`{bundle.symbol}`)")
+            st.markdown(f"## {bundle.name} (`{resolve_display_symbol(bundle.symbol)}`)")
             st.caption(
                 f"{bundle.exchange_board} ({f.exchange_tag or 'SME'}) · "
                 f"Sector: **{f.sector or '—'}** / {f.industry or '—'} · "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +102,7 @@ def build_scan_dataframe(
         rows.append(
             {
                 "Symbol": b.symbol,
+                "Ticker": resolve_display_symbol(b.symbol),
                 "Company": b.name,
                 "Board": b.exchange_board,
                 "Sector": f.sector or "-",
@@ -281,6 +283,40 @@ class WatchlistStore:
         self.save([])
 
 
+@lru_cache(maxsize=1)
+def _load_bundled_bse_map() -> dict[str, str]:
+    """Load bundled BSE scrip_code -> scrip_id mapping once per process (works offline/on Streamlit Cloud)."""
+    bundled = Path(__file__).with_name("bse_scrip_map.json")
+    if not bundled.exists():
+        return {}
+    try:
+        raw = json.loads(bundled.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return {str(k).strip(): str(v).strip().upper() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+    except Exception:
+        pass
+    return {}
+
+
+def resolve_display_symbol(symbol: str, bse_id_map: dict[str, str] | None = None) -> str:
+    """Resolve numeric BSE scrip codes (e.g. '544919') to readable alphabetic tickers (e.g. 'INFRAX')."""
+    sym = str(symbol or "").strip().upper()
+    if not sym or sym in {"NAN", "NONE"}:
+        return ""
+    effective_map = _load_bundled_bse_map()
+    if bse_id_map:
+        effective_map = {**effective_map, **{str(k).strip(): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
+    if ":" in sym:
+        exch, code = sym.split(":", 1)
+        code_clean = code.strip().upper()
+        if code_clean.isdigit() and code_clean in effective_map:
+            return f"BSE:{effective_map[code_clean]}"
+        return f"{exch.strip().upper()}:{code_clean}"
+    if sym.isdigit() and sym in effective_map:
+        return effective_map[sym]
+    return sym
+
+
 def _sanitize_tv_ticker(ticker: str) -> str:
     """Normalize ticker characters for TradingView symbology (replace & and - with _)."""
     return ticker.strip().upper().replace("&", "_").replace("-", "_")
@@ -296,19 +332,24 @@ def format_tradingview_symbol(
     sym = str(symbol or "").strip().upper()
     if not sym or sym in {"NAN", "NONE"}:
         return ""
+
+    effective_map = _load_bundled_bse_map()
+    if bse_id_map:
+        effective_map = {**effective_map, **{str(k).strip(): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
+
     if ":" in sym:
         exch, code = sym.split(":", 1)
         exch = exch.strip().upper()
         code_clean = code.strip().upper()
         if code_clean.isdigit():
             exch = "BSE"
-            if bse_id_map and code_clean in bse_id_map:
-                code_clean = bse_id_map[code_clean]
+            if code_clean in effective_map:
+                code_clean = effective_map[code_clean]
         code_clean = _sanitize_tv_ticker(code_clean)
         return f"{exch}:{code_clean}" if exch in {"NSE", "BSE"} and code_clean else ""
 
     if sym.isdigit():
-        resolved = bse_id_map.get(sym, sym) if bse_id_map else sym
+        resolved = effective_map.get(sym, sym)
         return f"BSE:{_sanitize_tv_ticker(resolved)}"
 
     tag = str(exchange_tag or "").upper()
@@ -316,6 +357,8 @@ def format_tradingview_symbol(
         part = tag.split("NSE:", 1)[1].split("|")[0].strip()
         if part:
             return f"NSE:{_sanitize_tv_ticker(part)}"
+    if "BSE:" in tag:
+        return f"BSE:{_sanitize_tv_ticker(sym)}"
 
     board_u = str(board or "").upper()
     if "BSE" in board_u:

@@ -20,7 +20,7 @@ from sme_scanner.research_suite import (
     build_living_tracker_df,
     inspect_company_with_stress,
 )
-from sme_scanner.scorer import WatchlistStore, scan_single_company
+from sme_scanner.scorer import WatchlistStore, resolve_display_symbol, scan_single_company
 from sme_scanner.screener_client import ScreenerClient
 from views.company_dossier import render_screener_dossier, show_clean_chart
 from views.doc_reader_ui import render_autonomous_doc_reader
@@ -28,21 +28,18 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _client() -> ScreenerClient:
+def _client(_ver: int = 3) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
-@st.cache_resource
 def _ideas_store() -> ConvictionIdeasStore:
     return ConvictionIdeasStore()
 
 
-@st.cache_resource
 def _concall_store() -> ConcallNotesStore:
     return ConcallNotesStore()
 
 
-@st.cache_resource
 def _tracker_store() -> TrackerStatusStore:
     return TrackerStatusStore()
 
@@ -282,6 +279,8 @@ def render() -> None:
         universe: list[UniverseStock] = st.session_state["rs_universe"]
         deep_map = {sym: val[0] for sym, val in st.session_state["rs_bundles"].items()}
         tracker_df = build_living_tracker_df(universe, deep_map, tracker_store.load_all())
+        if not tracker_df.empty:
+            tracker_df["Ticker"] = tracker_df["Symbol"].map(resolve_display_symbol)
 
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Tracked Names", len(tracker_df))
@@ -299,6 +298,7 @@ def render() -> None:
             ql = q_trk.strip().lower()
             view_trk = view_trk[
                 view_trk["Symbol"].str.lower().str.contains(ql, na=False)
+                | view_trk["Ticker"].str.lower().str.contains(ql, na=False)
                 | view_trk["Company"].str.lower().str.contains(ql, na=False)
                 | view_trk["Sector"].str.lower().str.contains(ql, na=False)
             ]
@@ -309,7 +309,7 @@ def render() -> None:
 
         st.caption("Click any company name below to inspect its full Screener dossier.")
         ledger_cols = [
-            {"key": "Symbol", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
+            {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
             {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
             {"key": "Board", "label": "Board", "weight": 0.8, "fmt": "str", "align": "left"},
             {"key": "Watch Status", "label": "Status", "weight": 0.95, "fmt": "str", "align": "left"},
@@ -332,7 +332,12 @@ def render() -> None:
         if not view_trk.empty:
             with st.container(border=True):
                 u1, u2, u3, u4 = st.columns([1.2, 1.1, 2.0, 1.0])
-                upd_sym = u1.selectbox("Company", view_trk["Symbol"].tolist(), index=view_trk["Symbol"].tolist().index(picked_sym) if picked_sym in set(view_trk["Symbol"]) else 0)
+                upd_sym = u1.selectbox(
+                    "Company",
+                    view_trk["Symbol"].tolist(),
+                    index=view_trk["Symbol"].tolist().index(picked_sym) if picked_sym in set(view_trk["Symbol"]) else 0,
+                    format_func=resolve_display_symbol,
+                )
                 upd_status = u2.selectbox("Watch Status", WATCH_STATUSES)
                 upd_note = u3.text_input("Quick Note", placeholder="e.g. Awaiting H2 margin recovery...")
                 with u4:

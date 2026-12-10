@@ -16,7 +16,7 @@ from sme_scanner.research_pipeline import (
     compute_stress_test,
     fetch_research_context,
 )
-from sme_scanner.scorer import build_scan_dataframe, scan_single_company
+from sme_scanner.scorer import build_scan_dataframe, resolve_display_symbol, scan_single_company
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from views.company_dossier import show_clean_chart
 from views.doc_reader_ui import render_autonomous_doc_reader
@@ -33,11 +33,10 @@ STAGES = [
 
 
 @st.cache_resource
-def _client() -> ScreenerClient:
+def _client(_ver: int = 3) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
-@st.cache_resource
 def _memo_store() -> ResearchMemoStore:
     return ResearchMemoStore(path="data/research_memos.json")
 
@@ -118,7 +117,10 @@ def render() -> None:
                 else 0
             )
             st.session_state["rp_active_symbol"] = st.selectbox(
-                "Active Company (Stages 2–6)", loaded_syms, index=cur_idx
+                "Active Company (Stages 2–6)",
+                loaded_syms,
+                index=cur_idx,
+                format_func=lambda s: f"{st.session_state['rp_bundles'][s].name} ({resolve_display_symbol(s)})",
             )
 
     # Clean Horizontal Stage Selector (replaces cluttered 6-box card wall)
@@ -159,7 +161,7 @@ def render() -> None:
         t = bundle.technical
         with st.container(border=True):
             c_info = st.columns([2.4, 1, 1, 1, 1, 1])
-            c_info[0].markdown(f"**{bundle.name}** (`{bundle.symbol}`) · {f.sector or '—'} / {f.industry or '—'}")
+            c_info[0].markdown(f"**{bundle.name}** (`{resolve_display_symbol(bundle.symbol)}`) · {f.sector or '—'} / {f.industry or '—'}")
             c_info[1].metric("CMP", f"₹{t.cmp or f.cmp or '—'}")
             c_info[2].metric("MCap", f"₹{f.market_cap_cr or '—'} Cr")
             c_info[3].metric("ROCE", f"{f.roce_pct or '—'}%")
@@ -245,7 +247,7 @@ def render() -> None:
         if not short_df.empty:
             st.caption("Click any company name to promote it into **Stage 2 (Stress-Testing)**.")
             s1_cols = [
-                {"key": "Symbol", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
+                {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
                 {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
                 {"key": "Sales Gr %", "label": "Sales Gr", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
@@ -266,7 +268,7 @@ def render() -> None:
             )
             if picked and picked in st.session_state["rp_bundles"]:
                 st.session_state["rp_active_symbol"] = picked
-                if st.button(f"Proceed to Stage 2 with {picked} →", type="primary"):
+                if st.button(f"Proceed to Stage 2 with {resolve_display_symbol(picked)} →", type="primary"):
                     st.session_state["rp_stage"] = 2
                     st.rerun()
 
@@ -380,8 +382,9 @@ def render() -> None:
         peers_df = pd.DataFrame(ctx.get("peers", []))
         if not peers_df.empty:
             peers_df["Is Target"] = peers_df["Symbol"].eq(bundle.symbol)
+            peers_df["Ticker"] = peers_df["Symbol"].map(resolve_display_symbol)
             peer_cols = [
-                {"key": "Symbol", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
+                {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Peer Company", "weight": 2.2, "fmt": "str", "align": "left"},
                 {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.9, "fmt": "cr", "align": "right"},
                 {"key": "ROCE %", "label": "ROCE", "weight": 0.7, "fmt": "pct", "align": "right"},
@@ -408,7 +411,7 @@ def render() -> None:
                     color="Is Target",
                     color_discrete_map={True: "#B89348", False: "#14213D"},
                     hover_name="Company",
-                    text="Symbol",
+                    text="Ticker",
                     title="Peer Positioning (Gold = Target SME)",
                     height=370,
                 )

@@ -22,6 +22,7 @@ from sme_scanner.scorer import (
     apply_scanner_filters,
     build_scan_dataframe,
     build_tradingview_watchlist_text,
+    resolve_display_symbol,
     scan_single_company,
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
@@ -30,13 +31,8 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _get_client(_ver: int = 2) -> ScreenerClient:
+def _get_client(_ver: int = 3) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
-
-
-@st.cache_resource
-def _get_watchlist() -> WatchlistStore:
-    return WatchlistStore(path="data/watchlist.json")
 
 
 @st.cache_resource
@@ -173,6 +169,7 @@ def _universe_to_df(
         rows.append(
             {
                 "Symbol": u.symbol,
+                "Ticker": resolve_display_symbol(u.symbol),
                 "Company": name_val,
                 "Industry": industry_val,
                 "Board": u.exchange_board,
@@ -443,13 +440,20 @@ def render() -> None:
     all_df = build_scan_dataframe(active_bundles, funda_weight=funda_weight)
     filtered_df = apply_scanner_filters(all_df, custom_preset)
 
+    bse_id_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
+
     # Top KPI Strip
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("SME Universe", len(universe))
     k2.metric("Deep-Audited", len(all_df))
     k3.metric("Passed Rules", len(filtered_df))
     k4.metric("Zero Red-Flag Picks", int((filtered_df["Red Flags"] == 0).sum()) if not filtered_df.empty else 0)
-    k5.metric("Top Ranked", f"{filtered_df.iloc[0]['Symbol']} ({filtered_df.iloc[0]['Techno-Funda']})" if not filtered_df.empty else "—")
+    top_sym_disp = (
+        resolve_display_symbol(filtered_df.iloc[0]["Symbol"], bse_id_map=bse_id_map)
+        if not filtered_df.empty
+        else ""
+    )
+    k5.metric("Top Ranked", f"{top_sym_disp} ({filtered_df.iloc[0]['Techno-Funda']})" if not filtered_df.empty else "—")
 
     # Prominent Quick Audit Bar right on the main canvas
     with st.container(border=True):
@@ -539,7 +543,6 @@ def render() -> None:
     )
 
     # ---------------- TAB 1: FULL UNIVERSE (ALWAYS POPULATED!) ----------------
-    bse_id_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
     with tab_uni:
         industry_map = client.get_cached_symbol_industry_map()
         uni_df = _universe_to_df(universe, bundles, industry_map=industry_map)
@@ -567,6 +570,7 @@ def render() -> None:
                 ql = u_q.strip().lower()
                 u_view = u_view[
                     u_view["Symbol"].str.lower().str.contains(ql, na=False)
+                    | u_view["Ticker"].str.lower().str.contains(ql, na=False)
                     | u_view["Company"].str.lower().str.contains(ql, na=False)
                     | u_view["Industry"].str.lower().str.contains(ql, na=False)
                 ]
@@ -581,7 +585,7 @@ def render() -> None:
             u_view = _enrich_visible_industries(client, u_view, universe, page_size=10)
             st.caption("Click any company name below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
             uni_cols_spec = [
-                {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
                 {"key": "Industry", "label": "Industry", "weight": 1.45, "fmt": "str", "align": "left"},
                 {"key": "Board", "label": "Board", "weight": 0.8, "fmt": "str", "align": "left"},
@@ -647,7 +651,7 @@ def render() -> None:
             else:
                 st.caption("Click any company name below to open its full Screener dossier.")
                 lead_cols_spec = [
-                    {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                    {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
                     {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
                     {"key": "Techno-Funda", "label": "Score", "weight": 0.65, "fmt": "1f", "align": "right"},
                     {"key": "Grade", "label": "Grd", "weight": 0.45, "fmt": "str", "align": "left"},
@@ -776,6 +780,7 @@ def render() -> None:
                     co_rows.append(
                         {
                             "Symbol": c.symbol,
+                            "Ticker": resolve_display_symbol(c.symbol, bse_id_map=bse_id_map),
                             "Company": c.name,
                             "Board": board_tag,
                             "CMP (₹)": c.cmp,
@@ -794,7 +799,7 @@ def render() -> None:
                     co_df = co_df.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
                     st.caption("Click any company name below to open its full Screener dossier.")
                     ind_co_cols_spec = [
-                        {"key": "Symbol", "label": "Symbol", "weight": 0.95, "fmt": "str", "align": "left"},
+                        {"key": "Ticker", "label": "Symbol", "weight": 0.95, "fmt": "str", "align": "left"},
                         {"key": "Company", "label": "Company", "weight": 2.25, "fmt": "str", "align": "left"},
                         {"key": "Board", "label": "Board", "weight": 0.85, "fmt": "str", "align": "left"},
                         {"key": "CMP (₹)", "label": "CMP", "weight": 0.8, "fmt": "rs", "align": "right"},
@@ -869,7 +874,7 @@ def render() -> None:
                 size="PlotSize",
                 color="Setup",
                 hover_name="Company",
-                text="Symbol",
+                text="Ticker" if "Ticker" in plot_df.columns else "Symbol",
                 title="Fundamental vs Technical Matrix (Top-Right = Strong Business + Strong Chart)",
                 height=520,
                 template="plotly_white",
@@ -905,7 +910,12 @@ def render() -> None:
         else:
             sym_list = sorted(bundles.keys())
             default_idx = sym_list.index(st.session_state["selected_symbol"]) if st.session_state.get("selected_symbol") in sym_list else 0
-            active_sym = st.selectbox("Company", sym_list, index=default_idx)
+            active_sym = st.selectbox(
+                "Company",
+                sym_list,
+                index=default_idx,
+                format_func=lambda s: f"{bundles[s].name} ({resolve_display_symbol(s, bse_id_map=bse_id_map)})",
+            )
             st.session_state["selected_symbol"] = active_sym
             render_screener_dossier(
                 client=client,
@@ -1041,6 +1051,7 @@ def render() -> None:
                 ql = wl_q.strip().lower()
                 wl_view = wl_view[
                     wl_view["Symbol"].str.lower().str.contains(ql, na=False)
+                    | wl_view["Ticker"].str.lower().str.contains(ql, na=False)
                     | wl_view["Company"].str.lower().str.contains(ql, na=False)
                     | wl_view["Industry"].str.lower().str.contains(ql, na=False)
                 ]
@@ -1050,7 +1061,7 @@ def render() -> None:
 
             st.caption("Click any company name below to open its full Screener dossier.")
             wl_cols_spec = [
-                {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
                 {"key": "Industry", "label": "Industry", "weight": 1.45, "fmt": "str", "align": "left"},
                 {"key": "Board", "label": "Board", "weight": 0.8, "fmt": "str", "align": "left"},
@@ -1104,7 +1115,7 @@ def render() -> None:
                 for idx, entry in enumerate(wl_items):
                     sym = entry["symbol"]
                     c1, c2, c3 = st.columns([2.5, 2.5, 1])
-                    c1.markdown(f"**{entry.get('name', sym)}** (`{sym}`) · {entry.get('board', '')}")
+                    c1.markdown(f"**{entry.get('name', sym)}** (`{resolve_display_symbol(sym, bse_id_map=bse_id_map)}`) · {entry.get('board', '')}")
                     new_note = c2.text_input("Note", value=entry.get("note", ""), key=f"wl_note_{sym}_{idx}", label_visibility="collapsed")
                     if new_note != entry.get("note", ""):
                         entry["note"] = new_note
