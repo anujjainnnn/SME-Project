@@ -629,13 +629,17 @@ def render() -> None:
             )
             tv_uni_txt = build_tradingview_watchlist_text(u_view, bundles=bundles)
             if tv_uni_txt:
-                st.download_button(
-                    f"Download TradingView Watchlist ({len(u_view)} stocks · .txt)",
+                tv_c1, tv_c2 = st.columns([1.2, 2.8])
+                tv_c1.download_button(
+                    f"Download TradingView (.txt · {len(u_view)})",
                     data=tv_uni_txt.encode("utf-8"),
                     file_name=f"sme_universe_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
                     mime="text/plain",
                     key="dl_tv_uni",
+                    width="stretch",
                 )
+                with tv_c2.expander(f"Copy TradingView Watchlist ({len(u_view)} stocks)"):
+                    st.code(tv_uni_txt, language=None, wrap_lines=True)
 
             if clicked_sym:
                 match_u = next((x for x in universe if x.symbol == clicked_sym), None)
@@ -703,6 +707,9 @@ def render() -> None:
                     key="dl_tv_lead",
                     width="stretch",
                 )
+                if tv_lead_txt:
+                    with st.expander(f"Copy TradingView Watchlist ({len(view_df)} passing stocks)"):
+                        st.code(tv_lead_txt, language=None, wrap_lines=True)
 
                 if clicked_lead and clicked_lead in bundles:
                     st.session_state["selected_symbol"] = clicked_lead
@@ -941,13 +948,17 @@ def render() -> None:
         else:
             tv_wl_txt = build_tradingview_watchlist_text(wl_items, bundles=bundles)
             if tv_wl_txt:
-                st.download_button(
-                    f"Download TradingView Watchlist ({len(wl_items)} stocks · .txt)",
+                w1, w2 = st.columns([1.2, 2.8])
+                w1.download_button(
+                    f"Download TradingView (.txt · {len(wl_items)})",
                     data=tv_wl_txt.encode("utf-8"),
                     file_name=f"sme_watchlist_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
                     mime="text/plain",
                     key="dl_tv_wl",
+                    width="stretch",
                 )
+                with w2.expander(f"Copy TradingView Watchlist ({len(wl_items)} stocks)"):
+                    st.code(tv_wl_txt, language=None, wrap_lines=True)
             for idx, entry in enumerate(wl_items):
                 sym = entry["symbol"]
                 with st.container(border=True):

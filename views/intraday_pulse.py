@@ -179,6 +179,9 @@ def render() -> None:
                 key="dl_tv_intra",
                 width="stretch",
             )
+            if tv_intra_txt:
+                with st.expander(f"Copy TradingView Watchlist ({len(show_df)} stocks)"):
+                    st.code(tv_intra_txt, language=None, wrap_lines=True)
 
             plot_intra = show_df.head(60).copy()
             plot_intra["PlotSize"] = plot_intra["Turnover (₹L)"].fillna(10.0).clip(lower=10.0)
