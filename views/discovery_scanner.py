@@ -329,10 +329,10 @@ def render() -> None:
         unsafe_allow_html=True,
     )
 
-    # Auto-restore persisted universe (including uploaded Excel/CSV) across browser refreshes
+    # Auto-restore persisted universe across browser refreshes (skip legacy Upload source)
     if not st.session_state["universe"]:
         restored = _load_active_universe(client)
-        if restored:
+        if restored and restored[0] != "Upload Excel / CSV":
             r_source, r_label, r_uni = restored
             st.session_state["universe"] = r_uni
             st.session_state["universe_label"] = r_label
@@ -352,63 +352,30 @@ def render() -> None:
                 except Exception as exc:
                     st.warning(f"Could not auto-load SME universe: {exc}")
 
-    # Clean Sidebar
+    # Clean Sidebar (Excel/CSV upload lives in Watchlist tab; sidebar Data Source is only for market universe)
     with st.sidebar:
         st.markdown("### Universe & Scan")
-        source_opts = ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL", "Upload Excel / CSV"]
+        source_opts = ["Both (NSE Emerge + BSE SME)", "NSE SME Emerge", "BSE SME", "Custom Screener.in URL"]
         cur_src = st.session_state.get("universe_source", source_opts[0])
         src_idx = source_opts.index(cur_src) if cur_src in source_opts else 0
         source = st.selectbox("Data Source", source_opts, index=src_idx)
         if st.session_state.get("universe_label"):
             st.caption(f"Active list: **{st.session_state['universe_label']}**")
         custom_url = ""
-        uploaded_file = None
         if source == "Custom Screener.in URL":
             custom_url = st.text_input("Screener.in URL", placeholder="https://www.screener.in/screens/...")
-        elif source == "Upload Excel / CSV":
-            st.download_button(
-                "Download Excel Template (.xlsx)",
-                data=_template_excel_bytes(),
-                file_name="sme_stock_upload_template.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-            )
-            uploaded_file = st.file_uploader("Upload Excel or CSV", type=["xlsx", "xls", "csv"])
 
         if st.button("Reload Universe", width="stretch"):
-            if source == "Upload Excel / CSV":
-                if not uploaded_file:
-                    st.warning("Please upload an Excel (.xlsx) or CSV file first.")
-                else:
-                    uni = client.parse_uploaded_file(uploaded_file)
-                    _hydrate_cached_bundles(client, uni)
-                    # Automatically fetch Screener data for uploaded stocks that aren't audited yet (up to 60)
-                    to_fetch = [u for u in uni if u.symbol not in st.session_state["scanned_bundles"]][:60]
-                    if to_fetch:
-                        pbar = st.progress(0.0, text="Fetching Screener data for uploaded stocks...")
-                        for idx, item in enumerate(to_fetch, start=1):
-                            pbar.progress(idx / len(to_fetch), text=f"Fetching {idx}/{len(to_fetch)}: {item.name} ({item.symbol})")
-                            try:
-                                b = scan_single_company(client, item, chart_days=365)
-                                st.session_state["scanned_bundles"][b.symbol] = b
-                                _mark_audited_symbols(client, [b.symbol])
-                            except Exception:
-                                pass
-                        pbar.empty()
-                    file_label = getattr(uploaded_file, "name", "Upload")
-                    _save_active_universe(client, source, f"{file_label} ({len(uni)})", uni)
-                    st.success(f"Loaded and saved {len(uni)} stocks from {file_label}.")
-            else:
-                prog = st.progress(0.0, text="Loading universe...")
-                uni = client.fetch_universe(
-                    source=source,
-                    custom_screen_url=custom_url,
-                    force_refresh=True,
-                    progress_cb=lambda frac, msg: prog.progress(min(1.0, frac), text=msg),
-                )
-                prog.empty()
-                _save_active_universe(client, source, f"{source} ({len(uni)})", uni)
-                _hydrate_cached_bundles(client, uni)
+            prog = st.progress(0.0, text="Loading universe...")
+            uni = client.fetch_universe(
+                source=source,
+                custom_screen_url=custom_url,
+                force_refresh=True,
+                progress_cb=lambda frac, msg: prog.progress(min(1.0, frac), text=msg),
+            )
+            prog.empty()
+            _save_active_universe(client, source, f"{source} ({len(uni)})", uni)
+            _hydrate_cached_bundles(client, uni)
 
         st.markdown("---")
         st.markdown("### Strategy & Technical Rules")
@@ -947,28 +914,194 @@ def render() -> None:
 
     # ---------------- TAB 5: WATCHLIST ----------------
     with tab_wl:
+        st.subheader("My Watchlist")
+        with st.container(border=True):
+            wu1, wu2, wu3 = st.columns([1.2, 2.0, 1.1])
+            wu1.download_button(
+                "Download Excel Template (.xlsx)",
+                data=_template_excel_bytes(),
+                file_name="sme_stock_upload_template.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="wl_dl_template",
+                width="stretch",
+            )
+            wl_upload = wu2.file_uploader(
+                "Upload Excel / CSV to add stocks to Watchlist",
+                type=["xlsx", "xls", "csv"],
+                key="wl_file_uploader",
+                label_visibility="collapsed",
+            )
+            with wu3:
+                add_wl_btn = st.button(
+                    "Add Uploaded to Watchlist",
+                    type="primary",
+                    disabled=wl_upload is None,
+                    key="wl_add_upload_btn",
+                    width="stretch",
+                )
+
+            if add_wl_btn and wl_upload is not None:
+                parsed_wl = client.parse_uploaded_file(wl_upload)
+                if not parsed_wl:
+                    st.warning("No valid stock symbols (NSE Code / BSE Code / Symbol) found in the file.")
+                else:
+                    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+                    entries = [
+                        {
+                            "symbol": item.symbol,
+                            "name": item.name,
+                            "url_path": item.url_path,
+                            "board": item.exchange_board,
+                            "added_at": now_str,
+                            "note": "",
+                        }
+                        for item in parsed_wl
+                    ]
+                    added_cnt = watchlist_store.upsert_many(entries)
+                    st.success(f"Added {added_cnt} stocks to your Watchlist (no deep audit triggered).")
+                    st.rerun()
+
         wl_items = watchlist_store.load()
         if not wl_items:
-            st.info("No bookmarked SMEs yet. Save companies from the Leaderboard tab.")
+            st.info("Your watchlist is empty. Upload an Excel/CSV above or save stocks from any table/dossier.")
         else:
-            tv_wl_txt = build_tradingview_watchlist_text(wl_items, bundles=bundles, bse_id_map=bse_id_map)
+            # Build UniverseStock list for Watchlist merged with Screener SME index + cached data (exact same details as All SMEs)
+            uni_by_sym = {u.symbol.upper(): u for u in universe}
+            wl_universe: list[UniverseStock] = []
+            for entry in wl_items:
+                sym = str(entry.get("symbol", "")).strip().upper()
+                if not sym:
+                    continue
+                if sym in uni_by_sym:
+                    wl_universe.append(uni_by_sym[sym])
+                else:
+                    wl_universe.append(
+                        UniverseStock(
+                            screener_id="",
+                            symbol=sym,
+                            name=entry.get("name", sym),
+                            url_path=entry.get("url_path", f"/company/{sym}/"),
+                            exchange_board=entry.get("board", "Mainboard"),
+                        )
+                    )
+
+            # Hydrate any cached company details without running any new deep audit
+            _hydrate_cached_bundles(client, wl_universe)
+
+            wl_df = _universe_to_df(wl_universe, bundles, industry_map=industry_map)
+            # Fill missing CMP/MCap/P/E/ROCE/Industry from lightweight cached/page lookup ONLY for visible page (no full audit!)
+            if not wl_df.empty:
+                total_wp = max(1, (len(wl_df) + 9) // 10)
+                cur_wp = max(1, min(int(st.session_state.get("wl_fixed_tbl_page", 1)), total_wp))
+                w_start = (cur_wp - 1) * 10
+                w_end = min(w_start + 10, len(wl_df))
+                wl_by_sym = {u.symbol: u for u in wl_universe}
+                for r_idx in range(w_start, w_end):
+                    r_sym = str(wl_df.at[r_idx, "Symbol"])
+                    needs_info = pd.isna(wl_df.at[r_idx, "CMP (₹)"]) or not str(wl_df.at[r_idx, "Industry"] or "").strip()
+                    if needs_info and r_sym in wl_by_sym:
+                        try:
+                            pg = client.fetch_company_page(wl_by_sym[r_sym].url_path)
+                            top = pg.get("top_ratios", {})
+                            from sme_scanner.screener_client import parse_number
+                            if pd.isna(wl_df.at[r_idx, "CMP (₹)"]):
+                                wl_df.at[r_idx, "CMP (₹)"] = parse_number(top.get("Current Price"))
+                            if pd.isna(wl_df.at[r_idx, "MCap (₹ Cr)"]):
+                                wl_df.at[r_idx, "MCap (₹ Cr)"] = parse_number(top.get("Market Cap"))
+                            if pd.isna(wl_df.at[r_idx, "P/E"]):
+                                wl_df.at[r_idx, "P/E"] = parse_number(top.get("Stock P/E"))
+                            if pd.isna(wl_df.at[r_idx, "ROCE %"]):
+                                wl_df.at[r_idx, "ROCE %"] = parse_number(top.get("ROCE"))
+                            if not str(wl_df.at[r_idx, "Industry"] or "").strip():
+                                wl_df.at[r_idx, "Industry"] = str(pg.get("industry") or pg.get("sector") or "").strip()
+                            q_tbl = pg.get("tables", {}).get("quarters", {})
+                            if pd.isna(wl_df.at[r_idx, "Sales Qtr (₹ Cr)"]) and q_tbl:
+                                wl_df.at[r_idx, "Sales Qtr (₹ Cr)"] = _last_table_val(q_tbl, "Sales")
+                            if pd.isna(wl_df.at[r_idx, "Qtr Sales Var %"]) and q_tbl:
+                                wl_df.at[r_idx, "Qtr Sales Var %"] = _last_table_val(q_tbl, "YoY Sales growth")
+                            if pd.isna(wl_df.at[r_idx, "NP Qtr (₹ Cr)"]) and q_tbl:
+                                wl_df.at[r_idx, "NP Qtr (₹ Cr)"] = _last_table_val(q_tbl, "Net Profit")
+                        except Exception:
+                            pass
+
+            wf1, wf2, wf3 = st.columns([2.2, 1.2, 1.0])
+            wl_q = wf1.text_input("Search Watchlist", placeholder="Company, symbol, or industry...", key="wl_search_q")
+            wl_board = wf2.multiselect("Board", sorted(wl_df["Board"].unique().tolist()), key="wl_board_filt")
+            with wf3:
+                st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+                if st.button("Clear Watchlist", key="wl_clear_all", width="stretch"):
+                    watchlist_store.clear_all()
+                    st.rerun()
+
+            wl_view = wl_df.copy()
+            if wl_q.strip():
+                ql = wl_q.strip().lower()
+                wl_view = wl_view[
+                    wl_view["Symbol"].str.lower().str.contains(ql, na=False)
+                    | wl_view["Company"].str.lower().str.contains(ql, na=False)
+                    | wl_view["Industry"].str.lower().str.contains(ql, na=False)
+                ]
+            if wl_board:
+                wl_view = wl_view[wl_view["Board"].isin(wl_board)]
+            wl_view = wl_view.reset_index(drop=True)
+
+            st.caption("Click any company name below to open its full Screener dossier.")
+            wl_cols_spec = [
+                {"key": "Symbol", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
+                {"key": "Industry", "label": "Industry", "weight": 1.45, "fmt": "str", "align": "left"},
+                {"key": "Board", "label": "Board", "weight": 0.8, "fmt": "str", "align": "left"},
+                {"key": "CMP (₹)", "label": "CMP", "weight": 0.75, "fmt": "rs", "align": "right"},
+                {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.8, "fmt": "cr", "align": "right"},
+                {"key": "P/E", "label": "P/E", "weight": 0.55, "fmt": "1f", "align": "right"},
+                {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
+                {"key": "Sales Qtr (₹ Cr)", "label": "Sales Qtr", "weight": 0.75, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Sales Var %", "label": "Sales YoY", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "NP Qtr (₹ Cr)", "label": "PAT Qtr", "weight": 0.7, "fmt": "1f", "align": "right"},
+                {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+            ]
+            wl_clicked = render_fixed_clickable_table(
+                df=wl_view,
+                columns=wl_cols_spec,
+                click_col="Company",
+                id_col="Symbol",
+                table_key="wl_fixed_tbl",
+                page_size=10,
+            )
+
+            tv_wl_txt = build_tradingview_watchlist_text(wl_view, bundles=bundles, bse_id_map=bse_id_map)
             if tv_wl_txt:
                 w1, w2 = st.columns([1.2, 2.8])
                 w1.download_button(
-                    f"Download TradingView (.txt · {len(wl_items)})",
+                    f"Download TradingView (.txt · {len(wl_view)})",
                     data=tv_wl_txt.encode("utf-8"),
                     file_name=f"sme_watchlist_tradingview_{datetime.now().strftime('%Y%m%d')}.txt",
                     mime="text/plain",
                     key="dl_tv_wl",
                     width="stretch",
                 )
-                with w2.expander(f"Copy TradingView Watchlist ({len(wl_items)} stocks)"):
+                with w2.expander(f"Copy TradingView Watchlist ({len(wl_view)} stocks)"):
                     st.code(tv_wl_txt, language=None, wrap_lines=True)
-            for idx, entry in enumerate(wl_items):
-                sym = entry["symbol"]
-                with st.container(border=True):
-                    c1, c2, c3 = st.columns([3, 2, 1])
-                    c1.markdown(f"**{entry.get('name', sym)}** (`{sym}`) · Added {entry.get('added_at', '')}")
+
+            if wl_clicked:
+                match_wl = next((x for x in wl_universe if x.symbol == wl_clicked), None)
+                if match_wl:
+                    if wl_clicked not in st.session_state["scanned_bundles"]:
+                        with st.spinner(f"Loading Screener dossier for {match_wl.name}..."):
+                            st.session_state["scanned_bundles"][wl_clicked] = scan_single_company(client, match_wl)
+                    render_screener_dossier(
+                        client=client,
+                        bundle=st.session_state["scanned_bundles"][wl_clicked],
+                        funda_weight=funda_weight,
+                        watchlist_store=watchlist_store,
+                        key_prefix="wl_dos",
+                    )
+
+            with st.expander(f"Manage Watchlist Notes & Removals ({len(wl_items)})"):
+                for idx, entry in enumerate(wl_items):
+                    sym = entry["symbol"]
+                    c1, c2, c3 = st.columns([2.5, 2.5, 1])
+                    c1.markdown(f"**{entry.get('name', sym)}** (`{sym}`) · {entry.get('board', '')}")
                     new_note = c2.text_input("Note", value=entry.get("note", ""), key=f"wl_note_{sym}_{idx}", label_visibility="collapsed")
                     if new_note != entry.get("note", ""):
                         entry["note"] = new_note

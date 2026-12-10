@@ -253,9 +253,32 @@ class WatchlistStore:
         items.insert(0, entry)
         self.save(items)
 
+    def upsert_many(self, entries: list[dict[str, Any]]) -> int:
+        """Add or update multiple watchlist entries in one save; returns total added/updated."""
+        items = self.load()
+        by_sym = {x.get("symbol"): x for x in items if x.get("symbol")}
+        order = [x.get("symbol") for x in items if x.get("symbol")]
+        for entry in entries:
+            sym = entry.get("symbol")
+            if not sym:
+                continue
+            if sym in by_sym:
+                # Preserve existing personal note if incoming note is blank
+                if not entry.get("note") and by_sym[sym].get("note"):
+                    entry["note"] = by_sym[sym]["note"]
+                by_sym[sym] = {**by_sym[sym], **entry}
+            else:
+                by_sym[sym] = entry
+                order.append(sym)
+        self.save([by_sym[s] for s in order])
+        return len(entries)
+
     def remove(self, symbol: str) -> None:
         items = [x for x in self.load() if x.get("symbol") != symbol]
         self.save(items)
+
+    def clear_all(self) -> None:
+        self.save([])
 
 
 def _sanitize_tv_ticker(ticker: str) -> str:
