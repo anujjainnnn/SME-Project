@@ -189,9 +189,12 @@ def compute_stress_test(raw_tables: dict[str, Any]) -> dict[str, Any]:
                 return {cols[i]: vals[i] for i in range(min(len(cols), len(vals)))}
         return {}
 
-    pl_cols = [_clean(c) for c in pl.get("columns", []) if _clean(c).upper() != "TTM"]
+    pl_cols_all = [_clean(c) for c in pl.get("columns", [])]
+    pl_cols = [c for c in pl_cols_all if c.upper() != "TTM"]
+    sales_map = _row_map(pl, "Sales")
     pat_map = _row_map(pl, "Net Profit")
     op_map = _row_map(pl, "Operating Profit")
+    opm_map = _row_map(pl, "OPM")
     oi_map = _row_map(pl, "Other Income")
     pbt_map = _row_map(pl, "Profit before tax")
     int_map = _row_map(pl, "Interest")
@@ -287,11 +290,67 @@ def compute_stress_test(raw_tables: dict[str, Any]) -> dict[str, Any]:
         if icr < 2.5:
             stress_notes.append(f"Thin interest coverage ({icr:.1f}x < 2.5x)")
 
+    def _latest_col_val(col_map: dict[str, float | None]) -> float | None:
+        if "TTM" in col_map and col_map["TTM"] is not None:
+            return float(col_map["TTM"])
+        for col in reversed(pl_cols):
+            if col_map.get(col) is not None:
+                return float(col_map[col])
+        return None
+
+    def _cagr_up_to_3y(col_map: dict[str, float | None]) -> tuple[float | None, str]:
+        series = [(c, float(col_map[c])) for c in pl_cols if col_map.get(c) is not None]
+        if len(series) < 2:
+            return None, "3Y CAGR"
+        end_idx = len(series) - 1
+        span = min(3, end_idx)
+        start_val = series[end_idx - span][1]
+        end_val = series[end_idx][1]
+        lbl = f"{span}Y CAGR"
+        if start_val > 0 and end_val > 0:
+            cagr = ((end_val / start_val) ** (1.0 / span) - 1.0) * 100.0
+            return round(cagr, 1), lbl
+        return None, lbl
+
+    latest_sales_cr = _latest_col_val(sales_map)
+    latest_ebitda_cr = _latest_col_val(op_map)
+    latest_pat_cr = _latest_col_val(pat_map)
+    ebitda_margin_pct = _latest_col_val(opm_map)
+    if ebitda_margin_pct is None and latest_ebitda_cr is not None and latest_sales_cr and latest_sales_cr > 0:
+        ebitda_margin_pct = round((latest_ebitda_cr / latest_sales_cr) * 100.0, 1)
+    pat_margin_pct = (
+        round((latest_pat_cr / latest_sales_cr) * 100.0, 1)
+        if (latest_pat_cr is not None and latest_sales_cr and latest_sales_cr > 0)
+        else None
+    )
+    sales_cagr_calc, sales_cagr_lbl = _cagr_up_to_3y(sales_map)
+    ebitda_cagr_calc, ebitda_cagr_lbl = _cagr_up_to_3y(op_map)
+    pat_cagr_calc, pat_cagr_lbl = _cagr_up_to_3y(pat_map)
+
+    bs_cols = [_clean(c) for c in bs.get("columns", [])]
+    latest_borrowings_cr = None
+    for col in reversed(bs_cols):
+        if borr_map.get(col) is not None:
+            latest_borrowings_cr = float(borr_map[col])
+            break
+
     return {
         "cycle_df": df_cycle,
         "cfo_3y_ratio": cfo_3y_ratio,
         "latest_oi_share": latest_oi_share,
         "latest_debt_payback": latest_debt_payback,
+        "latest_sales_cr": latest_sales_cr,
+        "sales_cagr_calc": sales_cagr_calc,
+        "sales_cagr_lbl": sales_cagr_lbl,
+        "latest_ebitda_cr": latest_ebitda_cr,
+        "ebitda_margin_pct": ebitda_margin_pct,
+        "ebitda_cagr_calc": ebitda_cagr_calc,
+        "ebitda_cagr_lbl": ebitda_cagr_lbl,
+        "latest_pat_cr": latest_pat_cr,
+        "pat_margin_pct": pat_margin_pct,
+        "pat_cagr_calc": pat_cagr_calc,
+        "pat_cagr_lbl": pat_cagr_lbl,
+        "latest_borrowings_cr": latest_borrowings_cr,
         "stress_notes": stress_notes,
         "verdict": "PASS" if not stress_notes else ("WATCH" if len(stress_notes) == 1 else "FAIL / CAUTION"),
     }

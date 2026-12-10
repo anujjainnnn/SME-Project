@@ -544,8 +544,8 @@ def render() -> None:
             min_roe = st.slider("Min ROE %", -20.0, 50.0, float(base.min_roe_pct), 1.0)
             max_pe = st.slider("Max P/E (500 = off)", 5.0, 500.0, float(base.max_pe), 5.0)
             max_de = st.slider("Max Debt/Equity (20 = off)", 0.0, 20.0, float(base.max_debt_to_equity), 0.1)
-            min_sales_gr = st.slider("Min Sales Growth %", -50.0, 100.0, float(base.min_sales_growth_pct), 2.0)
-            min_pat_gr = st.slider("Min PAT Growth %", -50.0, 100.0, float(base.min_profit_growth_pct), 2.0)
+            min_sales_gr = st.slider("Min Sales Growth % (1Y TTM / 3Y)", -50.0, 100.0, float(base.min_sales_growth_pct), 2.0, help="Uses Screener 1-Year TTM Sales Growth % (falls back to 3-Year CAGR % if TTM is blank).")
+            min_pat_gr = st.slider("Min PAT Growth % (1Y TTM / 3Y)", -50.0, 100.0, float(base.min_profit_growth_pct), 2.0, help="Uses Screener 1-Year TTM Profit Growth % (falls back to 3-Year CAGR % if TTM is blank).")
             min_prom = st.slider("Min Promoter Holding %", 0.0, 80.0, float(base.min_promoter_pct), 5.0)
             min_cfo_pat = st.slider("Min CFO / PAT", -2.0, 2.0, float(base.min_cfo_to_pat), 0.1)
             max_red = st.slider("Max SME Red Flags", 0, 10, int(base.max_red_flags), 1)
@@ -606,10 +606,14 @@ def render() -> None:
     # Prominent Quick Audit Bar right on the main canvas
     with st.container(border=True):
         a1, a2, a3, a4, a5, a6 = st.columns([1.1, 0.85, 0.85, 0.8, 0.75, 2.05])
-        pre_sort = a1.selectbox("Audit Priority", ["ROCE %", "Qtr Profit Growth %", "Qtr Sales Growth %", "Market Cap", "Default"])
-        pre_roce = a2.number_input("Pre Min ROCE %", -100.0, 60.0, 12.0, 2.0)
-        pre_mcap = a3.number_input("Pre Min MCap (Cr)", 0.0, 10000.0, 25.0, 25.0)
-        scan_n = a4.number_input("Batch Size", 5, max(1000, len(universe)), 50, 25)
+        pre_sort = a1.selectbox(
+            "Audit Priority",
+            ["ROCE %", "Qtr Profit Growth %", "Qtr Sales Growth %", "Market Cap", "Default"],
+            help="Controls ONLY the queue order for fetching un-audited SMEs in the next batch (does not change already-audited data or sidebar pass/fail rules).",
+        )
+        pre_roce = a2.number_input("Pre Min ROCE %", -100.0, 60.0, 12.0, 2.0, help="Skip fetching SMEs whose Screener ROCE % is below this floor (set to -100 to include all).")
+        pre_mcap = a3.number_input("Pre Min MCap (Cr)", 0.0, 10000.0, 25.0, 25.0, help="Skip fetching tiny companies below this Market Cap in ₹ Cr.")
+        scan_n = a4.number_input("Batch Size", 5, max(1000, len(universe)), 50, 25, help="How many remaining un-audited SMEs to fetch in one click.")
         with a5:
             st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
             audit_all_flag = st.checkbox("Audit All", value=False, help="Audit all remaining un-audited SMEs matching pre-filters (set ROCE=-100 & MCap=0 for every SME).")
@@ -643,8 +647,8 @@ def render() -> None:
                 help="Re-fetch live prices and Screener data for already-audited stocks in background.",
             )
         st.caption(
-            f"Matching pre-filters: **{len(pre_matches)}** · Already audited: **{len(pre_matches) - len(pending_matches)}** · Remaining: **{len(pending_matches)}** "
-            "(runs in background — safe to switch pages!)."
+            f"**Audit Queue:** **{len(pre_matches)}** match pre-filters · **{len(pre_matches) - len(pending_matches)}** already audited · **{len(pending_matches)}** remaining. "
+            f"`Audit Priority` picks which **{len(target_batch)}** remaining SMEs run next (runs in background — safe to switch pages!)."
         )
 
     if bg_state.running:

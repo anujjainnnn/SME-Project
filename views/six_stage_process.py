@@ -180,12 +180,27 @@ def render() -> None:
     # ---------------- STAGE 1 ----------------
     if active_stage == 1:
         with st.container(border=True):
-            c1, c2, c3, c4, c5 = st.columns([1.4, 1, 1, 1, 1.1])
+            c1, c2, c3, c4, c5 = st.columns([1.3, 0.9, 1.15, 1.15, 0.95])
             board = c1.selectbox("SME Board", ["NSE SME Emerge", "BSE SME", "Both (NSE Emerge + BSE SME)"])
-            min_roce = c2.number_input("Min ROCE %", -50.0, 60.0, 14.0, 2.0)
-            min_sales_gr = c3.number_input("Min Sales Gr %", -50.0, 100.0, 12.0, 2.0)
-            min_pat_gr = c4.number_input("Min PAT Gr %", -50.0, 100.0, 15.0, 2.0)
-            max_scan = c5.number_input("Audit Top N", 5, 60, 20, 5)
+            min_roce = c2.number_input("Min ROCE %", -50.0, 60.0, 14.0, 2.0, help="Latest Screener ROCE %.")
+            min_sales_gr = c3.number_input(
+                "Min Sales Gr % (1Y / 3Y)",
+                -50.0,
+                100.0,
+                12.0,
+                2.0,
+                help="1-Year TTM Sales Growth % (falls back to 3-Year Sales CAGR % when TTM is blank).",
+            )
+            min_pat_gr = c4.number_input(
+                "Min PAT Gr % (1Y / 3Y)",
+                -50.0,
+                100.0,
+                15.0,
+                2.0,
+                help="1-Year TTM Profit Growth % (falls back to 3-Year Profit CAGR % when TTM is blank).",
+            )
+            max_scan = c5.number_input("Audit Top N", 5, 60, 20, 5, help="Number of top pre-filtered SMEs (ranked by Qtr Profit Growth + ROCE) to fetch in this batch.")
+            st.caption("Growth thresholds above check **1-Year TTM growth %** (and fall back to **3-Year CAGR %** for newer/half-yearly SMEs).")
 
             t1, t2, t3, t4 = st.columns([1, 1.2, 1.2, 1.2])
             req_20dema = t1.checkbox("Above 20 DEMA", value=True)
@@ -250,8 +265,8 @@ def render() -> None:
                 {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
                 {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
-                {"key": "Sales Gr %", "label": "Sales Gr", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
-                {"key": "PAT Gr %", "label": "PAT Gr", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "Sales Gr %", "label": "Sales (1Y/3Y)", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "PAT Gr %", "label": "PAT (1Y/3Y)", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
                 {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
                 {"key": "RSI (14)", "label": "RSI", "weight": 0.55, "fmt": "1f", "align": "right"},
                 {"key": "From 52W High %", "label": "52W High", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
@@ -275,15 +290,95 @@ def render() -> None:
     # ---------------- STAGE 2 ----------------
     elif active_stage == 2:
         f = bundle.fundamental
+        t = bundle.technical
         stress = compute_stress_test(bundle.raw_tables)
         st.markdown(f"**Stress-Test Verdict:** `{stress['verdict']}`")
 
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("3Y CFO / PAT", f"{stress['cfo_3y_ratio']}x" if stress["cfo_3y_ratio"] is not None else "—")
-        m2.metric("Debt / Equity", f"{f.debt_to_equity}x" if f.debt_to_equity is not None else "—")
-        m3.metric("Debt / CFO", f"{stress['latest_debt_payback']} yrs" if stress["latest_debt_payback"] is not None else "—")
-        m4.metric("Other Income % PBT", f"{stress['latest_oi_share']}%" if stress["latest_oi_share"] is not None else "—")
-        m5.metric("Debtor / WC Days", f"{f.debtor_days or '-'} / {f.working_capital_days or '-'}")
+        # Resolve cash for EV = MCap + Borrowings - Cash Equivalents
+        cash_eq_cr = None
+        if bundle.screener_id:
+            try:
+                oa_sched = client.fetch_schedule_breakdown(bundle.screener_id, "balance-sheet", "Other Assets")
+                for sub_name, sub_map in oa_sched.items():
+                    if "cash" in sub_name.lower():
+                        vals = [v for v in sub_map.values() if v is not None]
+                        if vals:
+                            cash_eq_cr = float(vals[-1])
+                        break
+            except Exception:
+                cash_eq_cr = None
+
+        cmp_val = t.cmp if t.cmp is not None else f.cmp
+        mcap_val = f.market_cap_cr
+        ebitda_val = stress.get("latest_ebitda_cr")
+        debt_val = stress.get("latest_borrowings_cr")
+        ev_val = (mcap_val + (debt_val or 0.0) - (cash_eq_cr or 0.0)) if mcap_val is not None else None
+        ev_ebitda = round(ev_val / ebitda_val, 1) if (ev_val is not None and ebitda_val and ebitda_val > 0) else None
+
+        rev_val = stress.get("latest_sales_cr")
+        rev_3y = f.sales_cagr_3y_pct if f.sales_cagr_3y_pct is not None else stress.get("sales_cagr_calc")
+        rev_3y_lbl = "3Y Gr" if f.sales_cagr_3y_pct is not None else stress.get("sales_cagr_lbl", "3Y Gr")
+
+        ebitda_pct = stress.get("ebitda_margin_pct") if stress.get("ebitda_margin_pct") is not None else f.opm_latest_pct
+        ebitda_3y = stress.get("ebitda_cagr_calc")
+        ebitda_3y_lbl = stress.get("ebitda_cagr_lbl", "3Y Gr")
+
+        pat_pct = stress.get("pat_margin_pct")
+        pat_3y = f.profit_cagr_3y_pct if f.profit_cagr_3y_pct is not None else stress.get("pat_cagr_calc")
+        pat_3y_lbl = "3Y Gr" if f.profit_cagr_3y_pct is not None else stress.get("pat_cagr_lbl", "3Y Gr")
+
+        h52 = t.high_52w if t.high_52w is not None else f.high_52w
+        ath = t.ath_high
+
+        # Row 1: Price & Valuation
+        r1 = st.columns(5)
+        r1[0].metric("CMP", f"₹{cmp_val:,.1f}" if cmp_val is not None else "—")
+        r1[1].metric("MCap", f"₹{mcap_val:,.0f} Cr" if mcap_val is not None else "—")
+        r1[2].metric("P/E", f"{f.pe:.1f}x" if f.pe is not None else "—")
+        r1[3].metric("EV / EBITDA", f"{ev_ebitda:.1f}x" if ev_ebitda is not None else "—", help="EV = MCap + Borrowings - Cash Equivalents; EBITDA = TTM Operating Profit.")
+        r1[4].metric("P/B", f"{f.pb:.2f}x" if f.pb is not None else "—")
+
+        # Row 2: Scale, Margins, 3Y Growth & Returns
+        r2 = st.columns(5)
+        r2[0].metric(
+            "Revenue (TTM)",
+            f"₹{rev_val:,.1f} Cr" if rev_val is not None else "—",
+            f"{rev_3y_lbl}: {rev_3y:+.1f}%" if rev_3y is not None else None,
+        )
+        r2[1].metric(
+            "EBITDA % (OPM)",
+            f"{ebitda_pct:.1f}%" if ebitda_pct is not None else "—",
+            f"{ebitda_3y_lbl}: {ebitda_3y:+.1f}%" if ebitda_3y is not None else None,
+        )
+        r2[2].metric(
+            "PAT % (Net Margin)",
+            f"{pat_pct:.1f}%" if pat_pct is not None else "—",
+            f"{pat_3y_lbl}: {pat_3y:+.1f}%" if pat_3y is not None else None,
+        )
+        r2[3].metric("ROCE", f"{f.roce_pct:.1f}%" if f.roce_pct is not None else "—")
+        r2[4].metric("ROE", f"{f.roe_pct:.1f}%" if f.roe_pct is not None else "—")
+
+        # Row 3: Price Highs & Cash/Debt Stress Metrics
+        r3 = st.columns(5)
+        r3[0].metric(
+            "52W High",
+            f"₹{h52:,.1f}" if h52 is not None else "—",
+            f"{t.pct_from_52w_high:+.1f}% from high" if t.pct_from_52w_high is not None else None,
+        )
+        r3[1].metric(
+            "ATH High",
+            f"₹{ath:,.1f}" if ath is not None else "—",
+            f"{t.pct_from_ath:+.1f}% from ATH" if t.pct_from_ath is not None else None,
+        )
+        r3[2].metric("3Y CFO / PAT", f"{stress['cfo_3y_ratio']}x" if stress["cfo_3y_ratio"] is not None else "—")
+        r3[3].metric(
+            "D/E · Debt/CFO",
+            f"{f.debt_to_equity if f.debt_to_equity is not None else '—'}x · {stress['latest_debt_payback'] if stress['latest_debt_payback'] is not None else '—'}y",
+        )
+        r3[4].metric(
+            "Other Inc % · WC",
+            f"{stress['latest_oi_share'] if stress['latest_oi_share'] is not None else '—'}% · {f.working_capital_days or '-'}d",
+        )
 
         if stress["stress_notes"]:
             for note in stress["stress_notes"]:
