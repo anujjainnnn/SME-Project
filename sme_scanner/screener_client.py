@@ -765,13 +765,25 @@ class ScreenerClient:
 
     def get_bse_scrip_id_map(self, force_refresh: bool = False) -> dict[str, str]:
         """Map numeric BSE scrip codes (e.g. '544844') to alphabetic BSE scrip IDs (e.g. 'PPEL') for TradingView."""
+        # Always start from bundled static map so Streamlit Cloud works even if api.bseindia.com blocks cloud IPs
+        mapping: dict[str, str] = {}
+        bundled_path = Path(__file__).with_name("bse_scrip_map.json")
+        if bundled_path.exists():
+            try:
+                loaded = json.loads(bundled_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    mapping.update(loaded)
+            except Exception:
+                pass
+
         cache_key = "bse_scrip_id_map_v1"
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=24.0)
             if isinstance(cached, dict) and cached:
-                return cached
+                mapping.update(cached)
+                return mapping
 
-        mapping: dict[str, str] = {}
+        live_map: dict[str, str] = {}
         try:
             resp = requests.get(
                 "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w",
@@ -784,12 +796,13 @@ class ScreenerClient:
                     cd = str(row.get("SCRIP_CD") or "").strip()
                     sid = str(row.get("scrip_id") or "").strip().upper()
                     if cd and sid:
-                        mapping[cd] = sid
+                        live_map[cd] = sid
         except Exception:
             pass
 
-        if mapping:
-            self.cache.set(cache_key, "bse_map", mapping)
+        if live_map:
+            self.cache.set(cache_key, "bse_map", live_map)
+            mapping.update(live_map)
         return mapping
 
     def fetch_schedule_breakdown(
