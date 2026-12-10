@@ -267,16 +267,20 @@ def format_tradingview_symbol(
     symbol: str,
     board: str = "",
     exchange_tag: str = "",
+    bse_id_map: dict[str, str] | None = None,
 ) -> str:
-    """Convert an SME symbol/board pair into TradingView EXCHANGE:SYMBOL format."""
+    """Convert an SME symbol/board pair into TradingView EXCHANGE:SYMBOL format (using alphabetic BSE IDs)."""
     sym = str(symbol or "").strip().upper()
     if not sym or sym in {"NAN", "NONE"}:
         return ""
     if ":" in sym:
         exch, code = sym.split(":", 1)
         exch = exch.strip().upper()
-        code = _sanitize_tv_ticker(code)
-        return f"{exch}:{code}" if exch in {"NSE", "BSE"} and code else ""
+        code_clean = code.strip().upper()
+        if exch == "BSE" and code_clean.isdigit() and bse_id_map and code_clean in bse_id_map:
+            code_clean = bse_id_map[code_clean]
+        code_clean = _sanitize_tv_ticker(code_clean)
+        return f"{exch}:{code_clean}" if exch in {"NSE", "BSE"} and code_clean else ""
 
     tag = str(exchange_tag or "").upper()
     if "NSE:" in tag:
@@ -284,11 +288,13 @@ def format_tradingview_symbol(
         if part:
             return f"NSE:{_sanitize_tv_ticker(part)}"
     if "BSE:" in tag and sym.isdigit():
-        return f"BSE:{sym}"
+        resolved = bse_id_map.get(sym, sym) if bse_id_map else sym
+        return f"BSE:{_sanitize_tv_ticker(resolved)}"
 
     board_u = str(board or "").upper()
     if "BSE" in board_u or sym.isdigit():
-        return f"BSE:{_sanitize_tv_ticker(sym)}"
+        resolved = bse_id_map.get(sym, sym) if (bse_id_map and sym.isdigit()) else sym
+        return f"BSE:{_sanitize_tv_ticker(resolved)}"
     return f"NSE:{_sanitize_tv_ticker(sym)}"
 
 
@@ -296,6 +302,7 @@ def build_tradingview_watchlist_text(
     records: pd.DataFrame | list[dict[str, Any]] | list[Any],
     bundles: dict[str, CompanyFullData] | None = None,
     default_board: str = "",
+    bse_id_map: dict[str, str] | None = None,
 ) -> str:
     """Build comma-separated TradingView watchlist .txt content from a DataFrame or item list."""
     entries: list[str] = []
@@ -327,7 +334,9 @@ def build_tradingview_watchlist_text(
         exch_tag = ""
         if bundles and sym_str in bundles:
             exch_tag = bundles[sym_str].fundamental.exchange_tag
-        tv_sym = format_tradingview_symbol(sym_str, board=str(board or ""), exchange_tag=exch_tag)
+        tv_sym = format_tradingview_symbol(
+            sym_str, board=str(board or ""), exchange_tag=exch_tag, bse_id_map=bse_id_map
+        )
         if tv_sym and tv_sym not in seen:
             seen.add(tv_sym)
             entries.append(tv_sym)

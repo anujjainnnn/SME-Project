@@ -763,6 +763,35 @@ class ScreenerClient:
             self.cache.set(cache_key, "industry_cos", [vars(r) for r in results])
         return results
 
+    def get_bse_scrip_id_map(self, force_refresh: bool = False) -> dict[str, str]:
+        """Map numeric BSE scrip codes (e.g. '544844') to alphabetic BSE scrip IDs (e.g. 'PPEL') for TradingView."""
+        cache_key = "bse_scrip_id_map_v1"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=24.0)
+            if isinstance(cached, dict) and cached:
+                return cached
+
+        mapping: dict[str, str] = {}
+        try:
+            resp = requests.get(
+                "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w",
+                params={"Group": "", "Scripcode": "", "industry": "", "segment": "Equity", "status": "Active"},
+                headers={"User-Agent": DEFAULT_HEADERS["User-Agent"], "Referer": "https://www.bseindia.com/"},
+                timeout=20,
+            )
+            if resp.ok:
+                for row in resp.json():
+                    cd = str(row.get("SCRIP_CD") or "").strip()
+                    sid = str(row.get("scrip_id") or "").strip().upper()
+                    if cd and sid:
+                        mapping[cd] = sid
+        except Exception:
+            pass
+
+        if mapping:
+            self.cache.set(cache_key, "bse_map", mapping)
+        return mapping
+
     def get_cached_symbol_industry_map(self) -> dict[str, str]:
         """Return cached {symbol: industry} mapping from SQLite."""
         cached = self.cache.get("symbol_industry_map", max_age_hours=24.0 * 30.0)

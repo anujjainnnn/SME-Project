@@ -301,7 +301,7 @@ def _prefilter_universe(
 def render() -> None:
     _init_state()
     client = _get_client()
-    if not hasattr(client, "get_cached_symbol_industry_map"):
+    if not hasattr(client, "get_cached_symbol_industry_map") or not hasattr(client, "get_bse_scrip_id_map"):
         st.cache_resource.clear()
         client = _get_client()
     watchlist_store = _get_watchlist()
@@ -565,6 +565,7 @@ def render() -> None:
     )
 
     # ---------------- TAB 1: FULL UNIVERSE (ALWAYS POPULATED!) ----------------
+    bse_id_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
     with tab_uni:
         industry_map = client.get_cached_symbol_industry_map()
         uni_df = _universe_to_df(universe, bundles, industry_map=industry_map)
@@ -627,7 +628,7 @@ def render() -> None:
                 table_key="uni_fixed_tbl",
                 page_size=10,
             )
-            tv_uni_txt = build_tradingview_watchlist_text(u_view, bundles=bundles)
+            tv_uni_txt = build_tradingview_watchlist_text(u_view, bundles=bundles, bse_id_map=bse_id_map)
             if tv_uni_txt:
                 tv_c1, tv_c2 = st.columns([1.2, 2.8])
                 tv_c1.download_button(
@@ -697,7 +698,7 @@ def render() -> None:
                 ex1, ex2, ex3 = st.columns([1, 1, 1])
                 ex1.download_button("Download CSV", data=view_df.to_csv(index=False).encode("utf-8"), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv", width="stretch")
                 ex2.download_button("Download Excel", data=_to_excel_bytes(view_df), file_name=f"sme_scan_{datetime.now().strftime('%Y%m%d')}.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
-                tv_lead_txt = build_tradingview_watchlist_text(view_df, bundles=bundles)
+                tv_lead_txt = build_tradingview_watchlist_text(view_df, bundles=bundles, bse_id_map=bse_id_map)
                 ex3.download_button(
                     "Download TradingView (.txt)",
                     data=tv_lead_txt.encode("utf-8"),
@@ -946,7 +947,7 @@ def render() -> None:
         if not wl_items:
             st.info("No bookmarked SMEs yet. Save companies from the Leaderboard tab.")
         else:
-            tv_wl_txt = build_tradingview_watchlist_text(wl_items, bundles=bundles)
+            tv_wl_txt = build_tradingview_watchlist_text(wl_items, bundles=bundles, bse_id_map=bse_id_map)
             if tv_wl_txt:
                 w1, w2 = st.columns([1.2, 2.8])
                 w1.download_button(
