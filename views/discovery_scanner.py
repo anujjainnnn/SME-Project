@@ -306,10 +306,13 @@ def render() -> None:
         or not hasattr(client, "get_bse_scrip_id_map")
         or not hasattr(client, "fetch_shareholder_breakdown")
     ):
-        st.cache_resource.clear()
+        _get_client.clear()
         client = _get_client()
-    watchlist_store = _get_watchlist()
+    watchlist_store = WatchlistStore(path="data/watchlist.json")
     audit_mgr = _get_audit_manager()
+    if not hasattr(audit_mgr, "start_batch"):
+        _get_audit_manager.clear()
+        audit_mgr = _get_audit_manager()
     bg_state, bg_bundles = audit_mgr.snapshot()
     if bg_bundles:
         new_syms = [s for s in bg_bundles if s not in st.session_state["scanned_bundles"]]
