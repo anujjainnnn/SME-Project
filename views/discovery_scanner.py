@@ -301,7 +301,11 @@ def _prefilter_universe(
 def render() -> None:
     _init_state()
     client = _get_client()
-    if not hasattr(client, "get_cached_symbol_industry_map") or not hasattr(client, "get_bse_scrip_id_map"):
+    if (
+        not hasattr(client, "get_cached_symbol_industry_map")
+        or not hasattr(client, "get_bse_scrip_id_map")
+        or not hasattr(client, "fetch_shareholder_breakdown")
+    ):
         st.cache_resource.clear()
         client = _get_client()
     watchlist_store = _get_watchlist()

@@ -48,6 +48,115 @@ def _table_dict_to_df(tbl: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame(records)
 
 
+def _breakdown_json_to_df(data: dict[str, Any], columns: list[str]) -> pd.DataFrame:
+    """Convert Screener schedule / investor breakdown JSON into a clean DataFrame aligned to table columns."""
+    if not data:
+        return pd.DataFrame()
+    clean_cols = [" ".join(c.split()) for c in columns if c and c.strip()]
+    rows: list[dict[str, Any]] = []
+    for item_name, vals_dict in data.items():
+        if not isinstance(vals_dict, dict):
+            continue
+        row: dict[str, Any] = {"Name / Item": item_name}
+        if clean_cols:
+            for col in clean_cols:
+                col_base = col.split("(")[0].strip()
+                v = vals_dict.get(col)
+                if v is None:
+                    v = vals_dict.get(col_base)
+                row[col] = v if v is not None else "—"
+        else:
+            for k, v in vals_dict.items():
+                if k not in {"setAttributes", "tooltips"}:
+                    row[k] = v
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _render_expandable_table(
+    client: ScreenerClient,
+    bundle: CompanyFullData,
+    section_key: str,
+    tbl: dict[str, Any],
+    key_prefix: str,
+    is_shareholding: bool = False,
+) -> None:
+    """Render a Screener table plus working '+' breakdown buttons underneath for every expandable row."""
+    df = _table_dict_to_df(tbl)
+    if df.empty:
+        st.caption("No data available.")
+        return
+
+    st.dataframe(
+        df,
+        width="stretch",
+        height=min(420, 42 + max(len(df), 1) * 35),
+        hide_index=True,
+        key=f"{key_prefix}_{section_key}_{bundle.symbol}",
+        column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)},
+    )
+
+    plus_rows = [
+        r["label"]
+        for r in tbl.get("rows", [])
+        if str(r.get("label", "")).strip().endswith("+")
+        and not str(r.get("label", "")).lower().startswith("sales")
+    ]
+    # Note: In quarters/profit-loss, 'Net Profit +' and 'Sales +' aren't schedules unless showSchedule supports them;
+    # keep all '+' rows except 'Sales +' (which toggles YoY growth row already shown)
+    if not plus_rows or not bundle.screener_id:
+        return
+
+    st.caption("Click any **+** button below to expand its Screener breakdown:")
+    btn_cols = st.columns(min(len(plus_rows), 5))
+    for idx, lbl in enumerate(plus_rows):
+        clean_lbl = lbl.replace("+", "").strip()
+        state_key = f"{key_prefix}_exp_{section_key}_{bundle.symbol}_{clean_lbl}"
+        is_open = bool(st.session_state.get(state_key, False))
+        btn_txt = f"{clean_lbl} −" if is_open else f"{clean_lbl} +"
+        if btn_cols[idx % len(btn_cols)].button(
+            btn_txt,
+            key=f"{state_key}_btn",
+            width="stretch",
+        ):
+            st.session_state[state_key] = not is_open
+            st.rerun()
+
+    # Render any currently expanded breakdowns
+    cols_order = tbl.get("columns", [])
+    for lbl in plus_rows:
+        clean_lbl = lbl.replace("+", "").strip()
+        state_key = f"{key_prefix}_exp_{section_key}_{bundle.symbol}_{clean_lbl}"
+        if st.session_state.get(state_key, False):
+            with st.container(border=True):
+                st.markdown(f"**{clean_lbl} Breakdown**")
+                try:
+                    if is_shareholding:
+                        raw_bd = client.fetch_shareholder_breakdown(
+                            bundle.screener_id, clean_lbl, period="quarterly"
+                        )
+                    else:
+                        raw_bd = client.fetch_schedule_breakdown(
+                            bundle.screener_id, section_key, clean_lbl
+                        )
+                    bd_df = _breakdown_json_to_df(raw_bd, cols_order)
+                    if bd_df.empty:
+                        st.caption(f"No sub-items returned by Screener.in for {clean_lbl}.")
+                    else:
+                        st.dataframe(
+                            bd_df,
+                            width="stretch",
+                            height=min(320, 42 + len(bd_df) * 35),
+                            hide_index=True,
+                            key=f"{state_key}_df",
+                            column_config={
+                                "Name / Item": st.column_config.TextColumn("Name / Item", pinned=True)
+                            },
+                        )
+                except Exception as exc:
+                    st.caption(f"Could not load {clean_lbl} breakdown: {exc}")
+
+
 def render_price_chart(bundle: CompanyFullData, key_prefix: str = "dos") -> None:
     df = compute_technical_dataframe(bundle.chart_df_records)
     if df.empty:
@@ -308,29 +417,23 @@ def render_screener_dossier(
                     st.markdown('<div class="flag-green">Zero SME Red Flags detected.</div>', unsafe_allow_html=True)
 
         with d_tabs[2]:
-            qdf = _table_dict_to_df(bundle.raw_tables.get("quarters", {}))
-            st.dataframe(qdf, width="stretch", hide_index=True, key=f"{key_prefix}_q_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not qdf.empty else st.caption("No quarterly/half-yearly data.")
+            _render_expandable_table(client, bundle, "quarters", bundle.raw_tables.get("quarters", {}), key_prefix)
 
         with d_tabs[3]:
             render_financial_charts(bundle, key_prefix=key_prefix)
-            pldf = _table_dict_to_df(bundle.raw_tables.get("profit-loss", {}))
-            st.dataframe(pldf, width="stretch", hide_index=True, key=f"{key_prefix}_pl_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not pldf.empty else st.caption("No P&L data.")
+            _render_expandable_table(client, bundle, "profit-loss", bundle.raw_tables.get("profit-loss", {}), key_prefix)
 
         with d_tabs[4]:
-            bsdf = _table_dict_to_df(bundle.raw_tables.get("balance-sheet", {}))
-            st.dataframe(bsdf, width="stretch", hide_index=True, key=f"{key_prefix}_bs_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not bsdf.empty else st.caption("No Balance Sheet data.")
+            _render_expandable_table(client, bundle, "balance-sheet", bundle.raw_tables.get("balance-sheet", {}), key_prefix)
 
         with d_tabs[5]:
-            cfdf = _table_dict_to_df(bundle.raw_tables.get("cash-flow", {}))
-            st.dataframe(cfdf, width="stretch", hide_index=True, key=f"{key_prefix}_cf_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not cfdf.empty else st.caption("No Cash Flow data.")
+            _render_expandable_table(client, bundle, "cash-flow", bundle.raw_tables.get("cash-flow", {}), key_prefix)
 
         with d_tabs[6]:
-            ratdf = _table_dict_to_df(bundle.raw_tables.get("ratios", {}))
-            st.dataframe(ratdf, width="stretch", hide_index=True, key=f"{key_prefix}_rat_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not ratdf.empty else st.caption("No Ratios data.")
+            _render_expandable_table(client, bundle, "ratios", bundle.raw_tables.get("ratios", {}), key_prefix)
 
         with d_tabs[7]:
-            shpdf = _table_dict_to_df(bundle.raw_tables.get("shareholding", {}))
-            st.dataframe(shpdf, width="stretch", hide_index=True, key=f"{key_prefix}_shp_{bundle.symbol}", column_config={"Metric": st.column_config.TextColumn("Metric", pinned=True)}) if not shpdf.empty else st.caption("No Shareholding data.")
+            _render_expandable_table(client, bundle, "shareholding", bundle.raw_tables.get("shareholding", {}), key_prefix, is_shareholding=True)
 
         with d_tabs[8]:
             ctx = fetch_research_context(client, bundle.url_path)

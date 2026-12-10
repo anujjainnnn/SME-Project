@@ -792,6 +792,69 @@ class ScreenerClient:
             self.cache.set(cache_key, "bse_map", mapping)
         return mapping
 
+    def fetch_schedule_breakdown(
+        self,
+        screener_id: str,
+        section: str,
+        parent: str,
+        force_refresh: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch Screener.in '+' sub-rows for quarters, profit-loss, balance-sheet, or cash-flow."""
+        if not screener_id:
+            return {}
+        clean_parent = parent.replace("+", "").strip()
+        cache_key = f"schedule::{screener_id}::{section}::{clean_parent}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=24.0)
+            if isinstance(cached, dict):
+                return cached
+
+        resp = self._get(
+            f"{BASE_URL}/api/company/{screener_id}/schedules/",
+            params={"parent": clean_parent, "section": section},
+        )
+        data = resp.json() if resp.ok else {}
+        if isinstance(data, dict):
+            self.cache.set(cache_key, "schedule", data)
+            return data
+        return {}
+
+    def fetch_shareholder_breakdown(
+        self,
+        screener_id: str,
+        category_label: str,
+        period: str = "quarterly",
+        force_refresh: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Fetch Screener.in '+' investor names & stakes for Promoters, FIIs, DIIs, or Public."""
+        if not screener_id:
+            return {}
+        cat_map = {
+            "promoters": "promoters",
+            "fiis": "foreign_institutions",
+            "diis": "domestic_institutions",
+            "public": "public",
+        }
+        key_clean = category_label.lower().replace("+", "").strip()
+        cls_slug = cat_map.get(key_clean)
+        if not cls_slug:
+            return {}
+
+        cache_key = f"investors::{screener_id}::{cls_slug}::{period}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=24.0)
+            if isinstance(cached, dict):
+                return cached
+
+        resp = self._get(
+            f"{BASE_URL}/api/3/{screener_id}/investors/{cls_slug}/{period}/"
+        )
+        data = resp.json() if resp.ok else {}
+        if isinstance(data, dict):
+            self.cache.set(cache_key, "investors", data)
+            return data
+        return {}
+
     def get_cached_symbol_industry_map(self) -> dict[str, str]:
         """Return cached {symbol: industry} mapping from SQLite."""
         cached = self.cache.get("symbol_industry_map", max_age_hours=24.0 * 30.0)
