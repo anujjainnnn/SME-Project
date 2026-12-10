@@ -300,24 +300,26 @@ def format_tradingview_symbol(
         exch, code = sym.split(":", 1)
         exch = exch.strip().upper()
         code_clean = code.strip().upper()
-        if exch == "BSE" and code_clean.isdigit() and bse_id_map and code_clean in bse_id_map:
-            code_clean = bse_id_map[code_clean]
+        if code_clean.isdigit():
+            exch = "BSE"
+            if bse_id_map and code_clean in bse_id_map:
+                code_clean = bse_id_map[code_clean]
         code_clean = _sanitize_tv_ticker(code_clean)
         return f"{exch}:{code_clean}" if exch in {"NSE", "BSE"} and code_clean else ""
+
+    if sym.isdigit():
+        resolved = bse_id_map.get(sym, sym) if bse_id_map else sym
+        return f"BSE:{_sanitize_tv_ticker(resolved)}"
 
     tag = str(exchange_tag or "").upper()
     if "NSE:" in tag:
         part = tag.split("NSE:", 1)[1].split("|")[0].strip()
         if part:
             return f"NSE:{_sanitize_tv_ticker(part)}"
-    if "BSE:" in tag and sym.isdigit():
-        resolved = bse_id_map.get(sym, sym) if bse_id_map else sym
-        return f"BSE:{_sanitize_tv_ticker(resolved)}"
 
     board_u = str(board or "").upper()
-    if "BSE" in board_u or sym.isdigit():
-        resolved = bse_id_map.get(sym, sym) if (bse_id_map and sym.isdigit()) else sym
-        return f"BSE:{_sanitize_tv_ticker(resolved)}"
+    if "BSE" in board_u:
+        return f"BSE:{_sanitize_tv_ticker(sym)}"
     return f"NSE:{_sanitize_tv_ticker(sym)}"
 
 
