@@ -1,0 +1,175 @@
+"""Reusable UI component for autonomous Concall, PPT & Annual Report PDF highlight reading."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import streamlit as st
+
+from sme_scanner.doc_reader import extract_pdf_highlights, read_document_from_url
+from sme_scanner.screener_client import ScreenerClient
+
+
+def render_autonomous_doc_reader(
+    client: ScreenerClient,
+    docs: dict[str, list[dict[str, str]]] | None,
+    symbol: str,
+    key_prefix: str = "doc",
+) -> dict[str, Any] | None:
+    """Render an interactive auto-reader for Screener concalls/PPTs/ARs or uploaded PDFs."""
+    docs = docs or {}
+    options: list[dict[str, str]] = []
+    for cc in docs.get("concalls", [])[:12]:
+        url = cc.get("url", "")
+        if "youtube.com" in url or url.lower().endswith((".mp3", ".mp4")):
+            continue
+        options.append(
+            {
+                "kind": "Concall / PPT",
+                "title": f"[Concall] {cc.get('label', 'Doc')} — {cc.get('context', '')[:65]}",
+                "url": url,
+            }
+        )
+    for ar in docs.get("annual_reports", [])[:6]:
+        options.append(
+            {
+                "kind": "Annual Report / DRHP",
+                "title": f"[Report] {ar.get('label', 'Annual Report')[:80]}",
+                "url": ar.get("url", ""),
+            }
+        )
+    for ann in docs.get("announcements", [])[:8]:
+        url = ann.get("url", "")
+        if url.lower().endswith(".pdf"):
+            options.append(
+                {
+                    "kind": "Announcement",
+                    "title": f"[Filing] {ann.get('label', 'Announcement')[:80]}",
+                    "url": url,
+                }
+            )
+
+    state_key = f"{key_prefix}_last_highlights_{symbol}"
+
+    with st.container(border=True):
+        st.markdown("**Autonomous Concall & Report Reader**")
+        st.caption(
+            "Automatically downloads Screener.in Concall Transcripts, Investor PPTs, Annual Reports, or your own PDFs and extracts guidance, order book, capex, and risk highlights."
+        )
+
+        r1, r2 = st.columns([2.6, 1.2])
+        if options:
+            chosen_doc = r1.selectbox(
+                "Select Screener Document",
+                options,
+                format_func=lambda x: x["title"],
+                key=f"{key_prefix}_sel_{symbol}",
+            )
+            read_clicked = r2.button(
+                "Auto-Read & Extract Highlights",
+                type="primary",
+                key=f"{key_prefix}_read_btn_{symbol}",
+                width="stretch",
+            )
+        else:
+            r1.info("No PDF concalls/reports listed on Screener for this company yet — upload a PDF below.")
+            chosen_doc = None
+            read_clicked = False
+
+        uploaded_pdf = st.file_uploader(
+            "Or Upload Any Concall / Report PDF",
+            type=["pdf"],
+            key=f"{key_prefix}_up_{symbol}",
+        )
+        if uploaded_pdf is not None and st.button(
+            "Read Uploaded PDF", key=f"{key_prefix}_up_btn_{symbol}"
+        ):
+            with st.spinner(f"Extracting highlights from {uploaded_pdf.name}..."):
+                st.session_state[state_key] = extract_pdf_highlights(
+                    uploaded_pdf.read(), doc_title=uploaded_pdf.name
+                )
+
+        if read_clicked and chosen_doc:
+            with st.spinner("Downloading PDF and extracting key highlights..."):
+                try:
+                    st.session_state[state_key] = read_document_from_url(
+                        client,
+                        chosen_doc["url"],
+                        doc_title=chosen_doc["title"],
+                    )
+                except Exception as exc:
+                    st.error(f"Could not read document: {exc}")
+
+        res: dict[str, Any] | None = st.session_state.get(state_key)
+        if not res:
+            return None
+
+        if res.get("error"):
+            st.warning(res["error"])
+            return res
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Pages Read", f"{res.get('pages_read', 0)} / {res.get('total_pages', 0)}")
+        m2.metric("Management Tone", res.get("tone", "—").split("(")[0].strip())
+        m3.metric(
+            "Extracted Signals",
+            len(res.get("guidance", []))
+            + len(res.get("order_demand", []))
+            + len(res.get("capex", []))
+            + len(res.get("risks", [])),
+        )
+        st.caption(f"Tone detail: **{res.get('tone', '—')}**")
+
+        if res.get("ai_summary"):
+            st.info(res["ai_summary"])
+
+        h1, h2 = st.columns(2)
+        with h1:
+            st.markdown("**Guidance & Margin Outlook**")
+            for s in res.get("guidance", []):
+                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+            if not res.get("guidance"):
+                st.caption("No explicit guidance statements detected.")
+
+            st.markdown("**Capex & Capacity Expansion**")
+            for s in res.get("capex", []):
+                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+            if not res.get("capex"):
+                st.caption("No major capex statements detected.")
+
+        with h2:
+            st.markdown("**Order Book, Demand & Clients**")
+            for s in res.get("order_demand", []):
+                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+            if not res.get("order_demand"):
+                st.caption("No order-book/demand statements detected.")
+
+            st.markdown("**Risks, Working Capital & Caution Cues**")
+            for s in res.get("risks", []):
+                st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
+            if not res.get("risks"):
+                st.caption("No major risk/caution cues detected.")
+
+        if res.get("key_numbers"):
+            with st.expander("Key Financial Figures Mentioned (₹ Cr / Lakhs)"):
+                for kn in res["key_numbers"]:
+                    st.write(f"- {kn}")
+
+        kw = st.text_input(
+            "Search inside extracted text",
+            placeholder="Type any keyword e.g. export, defence, margin, railway...",
+            key=f"{key_prefix}_kw_{symbol}",
+        ).strip().lower()
+        if kw and res.get("raw_excerpt"):
+            matches = [
+                line.strip()
+                for line in res["raw_excerpt"].split(".")
+                if kw in line.lower() and len(line.strip()) > 20
+            ][:8]
+            if matches:
+                for m in matches:
+                    st.write(f"• {m}.")
+            else:
+                st.caption("No matching sentences found in extracted excerpt.")
+
+        return res

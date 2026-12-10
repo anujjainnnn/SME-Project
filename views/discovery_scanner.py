@@ -10,6 +10,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from sme_scanner.background_audit import BackgroundAuditManager
 from sme_scanner.models import (
     STRATEGY_PRESETS,
     CompanyFullData,
@@ -36,6 +37,11 @@ def _get_client(_ver: int = 2) -> ScreenerClient:
 @st.cache_resource
 def _get_watchlist() -> WatchlistStore:
     return WatchlistStore(path="data/watchlist.json")
+
+
+@st.cache_resource
+def _get_audit_manager() -> BackgroundAuditManager:
+    return BackgroundAuditManager(cache_path="data/sme_cache.db")
 
 
 def _init_state() -> None:
@@ -299,6 +305,13 @@ def render() -> None:
         st.cache_resource.clear()
         client = _get_client()
     watchlist_store = _get_watchlist()
+    audit_mgr = _get_audit_manager()
+    bg_state, bg_bundles = audit_mgr.snapshot()
+    if bg_bundles:
+        new_syms = [s for s in bg_bundles if s not in st.session_state["scanned_bundles"]]
+        st.session_state["scanned_bundles"].update(bg_bundles)
+        if new_syms:
+            _mark_audited_symbols(client, new_syms)
 
     st.markdown(
         """
@@ -482,73 +495,63 @@ def render() -> None:
         with a6:
             st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
             btn_lbl = (
-                f"Run Deep Audit ({len(target_batch)} Remaining)"
-                if pending_matches
-                else "All Matching SMEs Audited ✓"
+                "Background Audit Running…"
+                if bg_state.running
+                else (
+                    f"Run Deep Audit ({len(target_batch)} Remaining)"
+                    if pending_matches
+                    else "All Matching SMEs Audited ✓"
+                )
             )
             b_col1, b_col2 = st.columns([1.4, 1.0])
             run_deep = b_col1.button(
                 btn_lbl,
                 type="primary",
-                disabled=len(target_batch) == 0,
+                disabled=bg_state.running or len(target_batch) == 0,
                 width="stretch",
             )
             refresh_audited = b_col2.button(
                 f"Refresh Audited ({len(active_bundles)})",
-                disabled=len(active_bundles) == 0,
+                disabled=bg_state.running or len(active_bundles) == 0,
                 width="stretch",
-                help="Re-fetch live prices and Screener data for already-audited stocks.",
+                help="Re-fetch live prices and Screener data for already-audited stocks in background.",
             )
         st.caption(
             f"Matching pre-filters: **{len(pre_matches)}** · Already audited: **{len(pre_matches) - len(pending_matches)}** · Remaining: **{len(pending_matches)}** "
-            "(audited stocks stay cached across refreshes until you click Refresh Audited)."
+            "(runs in background — safe to switch pages!)."
+        )
+
+    if bg_state.running:
+        bg1, bg2, bg3 = st.columns([3.2, 0.9, 0.9])
+        with bg1:
+            st.progress(
+                min(1.0, bg_state.completed / max(bg_state.total, 1)),
+                text=f"Background Audit: {bg_state.completed}/{bg_state.total} ({bg_state.succeeded} ok) · {bg_state.current_symbol}",
+            )
+        if bg2.button("Refresh Progress", key="bg_refresh_btn", width="stretch"):
+            st.rerun()
+        if bg3.button("Stop Audit", key="bg_stop_btn", width="stretch"):
+            audit_mgr.request_stop()
+            st.rerun()
+    elif bg_state.finished_at and bg_state.failed_syms:
+        st.warning(
+            f"Last audit finished at {bg_state.finished_at}: {bg_state.succeeded} audited, "
+            f"{len(bg_state.failed_syms)} skipped ({', '.join(bg_state.failed_syms[:8])}{'...' if len(bg_state.failed_syms) > 8 else ''})."
         )
 
     if st.session_state.get("audit_warning"):
         st.warning(st.session_state.pop("audit_warning"))
 
     if run_deep and target_batch:
-        pbar = st.progress(0.0, text="Auditing SMEs on Screener.in...")
-        succeeded_syms: list[str] = []
-        failed_syms: list[str] = []
-        for idx, item in enumerate(target_batch, start=1):
-            pbar.progress(idx / len(target_batch), text=f"Auditing {idx}/{len(target_batch)}: {item.name} ({item.symbol})")
-            try:
-                b = scan_single_company(client, item, chart_days=365)
-                st.session_state["scanned_bundles"][b.symbol] = b
-                succeeded_syms.append(b.symbol)
-            except Exception:
-                failed_syms.append(item.symbol)
-        pbar.empty()
-        _mark_audited_symbols(client, succeeded_syms)
-        if failed_syms:
-            st.session_state["audit_warning"] = (
-                f"Audited {len(succeeded_syms)} SMEs; {len(failed_syms)} skipped due to Screener rate limit / fetch error "
-                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''}). Click Run Deep Audit again to retry skipped ones."
-            )
+        audit_mgr.start_batch(target_batch, chart_days=365, force_refresh=False)
         st.rerun()
 
     if refresh_audited and active_bundles:
         uni_by_sym = {u.symbol: u for u in universe}
         refresh_items = [uni_by_sym[b.symbol] for b in active_bundles if b.symbol in uni_by_sym]
-        pbar = st.progress(0.0, text="Refreshing audited SMEs from Screener.in...")
-        refreshed = 0
-        failed_syms: list[str] = []
-        for idx, item in enumerate(refresh_items, start=1):
-            pbar.progress(idx / len(refresh_items), text=f"Refreshing {idx}/{len(refresh_items)}: {item.name} ({item.symbol})")
-            try:
-                b = scan_single_company(client, item, chart_days=365, force_refresh=True)
-                st.session_state["scanned_bundles"][b.symbol] = b
-                refreshed += 1
-            except Exception:
-                failed_syms.append(item.symbol)
-        pbar.empty()
-        if failed_syms:
-            st.session_state["audit_warning"] = (
-                f"Refreshed {refreshed} SMEs; {len(failed_syms)} failed due to Screener rate limit "
-                f"({', '.join(failed_syms[:8])}{'...' if len(failed_syms) > 8 else ''})."
-            )
-        st.rerun()
+        if refresh_items:
+            audit_mgr.start_batch(refresh_items, chart_days=365, force_refresh=True)
+            st.rerun()
 
     tab_uni, tab_lead, tab_ind, tab_matrix, tab_deep, tab_wl = st.tabs(
         [

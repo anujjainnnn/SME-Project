@@ -252,5 +252,16 @@ pages = [
     st.Page(research_desk.render, title="Ideas, Concalls & Ledger", icon=":material/library_books:", url_path="desk"),
 ]
 
+# Show live background audit status on every page so user knows it did not stop
+_audit_mgr = discovery_scanner._get_audit_manager()
+_bg_state, _bg_bundles = _audit_mgr.snapshot()
+if _bg_bundles and "scanned_bundles" in st.session_state:
+    st.session_state["scanned_bundles"].update(_bg_bundles)
+if _bg_state.running:
+    st.sidebar.info(
+        f"Background Audit running: **{_bg_state.completed}/{_bg_state.total}** "
+        f"({_bg_state.current_symbol})"
+    )
+
 nav = st.navigation(pages, position="top")
 nav.run()

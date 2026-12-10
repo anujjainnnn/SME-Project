@@ -1,4 +1,4 @@
-"""Six-Stage Institutional SME Research Pipeline view (white editorial UI)."""
+"""Six-Stage Institutional SME Research Process (clean white editorial UI)."""
 
 from __future__ import annotations
 
@@ -19,14 +19,16 @@ from sme_scanner.research_pipeline import (
 from sme_scanner.scorer import build_scan_dataframe, scan_single_company
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from views.company_dossier import show_clean_chart
+from views.doc_reader_ui import render_autonomous_doc_reader
+from views.fixed_table import render_fixed_clickable_table
 
 STAGES = [
-    (1, "STAGE ONE", "Growth scanner", "Subtraction first: filter out erratic revenue, unexplained losses, and weak execution."),
-    (2, "STAGE TWO", "Financial stress-testing", "Pressure-test cash conversion, working capital cycles, debt maturity, and accounting normalisation."),
-    (3, "STAGE THREE", "Concall & guidance analysis", "Inspect transcripts, PPTs, and announcements; turn management promises into testable checkpoints."),
-    (4, "STAGE FOUR", "Industry mapping", "Size the opportunity, identify the demand driver, and verify core vs adjacent thematic exposure."),
-    (5, "STAGE FIVE", "Competitor study", "Benchmark moat, scale, margins, and returns like-for-like against listed industry peers."),
-    (6, "STAGE SIX", "Valuation analysis", "Price enters LAST: triangulate fair value, build a downside case, and issue a Watch Flag if margin of safety is absent."),
+    (1, "1. Growth Scanner", "Filter out erratic revenue, unexplained losses, and weak execution."),
+    (2, "2. Stress-Testing", "Pressure-test cash conversion, working capital cycles, debt maturity, and normalised earnings."),
+    (3, "3. Concalls & Reports", "Auto-read transcripts, PPTs, and annual reports; turn promises into testable checkpoints."),
+    (4, "4. Industry Mapping", "Size the opportunity, identify the demand driver, and verify core vs adjacent exposure."),
+    (5, "5. Competitor Study", "Benchmark moat, scale, margins, and returns like-for-like against listed peers."),
+    (6, "6. Valuation (Last)", "Price enters LAST: triangulate fair value, build a downside case, and flag margin of safety."),
 ]
 
 
@@ -54,6 +56,12 @@ def _init_state() -> None:
         if k not in st.session_state:
             st.session_state[k] = v
 
+    # Sync any already-audited stocks from SME Discovery so you don't have to re-fetch
+    if st.session_state.get("scanned_bundles"):
+        st.session_state["rp_bundles"].update(st.session_state["scanned_bundles"])
+        if not st.session_state["rp_active_symbol"] and st.session_state["rp_bundles"]:
+            st.session_state["rp_active_symbol"] = sorted(st.session_state["rp_bundles"].keys())[0]
+
 
 def render() -> None:
     _init_state()
@@ -65,73 +73,73 @@ def render() -> None:
         <div class="ed-eyebrow">03 &nbsp; OUR PROCESS &nbsp; ————————</div>
         <h1 class="ed-title">How research is <em>conducted</em></h1>
         <p class="ed-subtitle">
-            A repeatable six-stage pipeline from raw screen to conviction.
-            The order is fixed on purpose — <strong>valuation comes last</strong>,
-            so that a cheap price never becomes the reason we tolerate a weak business.
+            A repeatable six-stage pipeline from raw screen to conviction — <strong>valuation comes last</strong>,
+            so a cheap price never hides a weak business.
         </p>
         """,
         unsafe_allow_html=True,
     )
 
     with st.sidebar:
-        st.markdown("### Pipeline Navigation")
-        active_stage = st.radio(
-            "Stage",
-            options=[s[0] for s in STAGES],
-            format_func=lambda num: f"{num}. {STAGES[num - 1][2]}",
-            index=st.session_state["rp_stage"] - 1,
-        )
-        st.session_state["rp_stage"] = active_stage
-
-        st.markdown("---")
-        q_sym = st.text_input("Find SME on Screener.in", placeholder="e.g. AIMTRON, E2ERAIL")
+        st.markdown("### Find Any SME")
+        q_sym = st.text_input("Search Screener.in", placeholder="e.g. AIMTRON, E2ERAIL, OPTIVALUE")
         if st.button("Search", width="stretch") and q_sym.strip():
             st.session_state["rp_search_hits"] = client.search_companies(q_sym)
 
         if st.session_state["rp_search_hits"]:
-            hit = st.selectbox("Select Result", st.session_state["rp_search_hits"], format_func=lambda x: f"{x['name']} ({x['url']})")
-            if st.button("Load into Pipeline", type="primary", width="stretch"):
+            hit = st.selectbox(
+                "Select Match",
+                st.session_state["rp_search_hits"],
+                format_func=lambda x: f"{x['name']} ({x['url']})",
+            )
+            if st.button("Load into Process", type="primary", width="stretch"):
                 sym = hit["url"].strip("/").split("/")[1]
-                u = UniverseStock(screener_id=str(hit["id"]), symbol=sym, name=hit["name"], url_path=hit["url"], exchange_board="SME")
+                u = UniverseStock(
+                    screener_id=str(hit["id"]),
+                    symbol=sym,
+                    name=hit["name"],
+                    url_path=hit["url"],
+                    exchange_board="SME",
+                )
                 with st.spinner(f"Loading {hit['name']}..."):
                     b = scan_single_company(client, u)
                     st.session_state["rp_bundles"][b.symbol] = b
                     st.session_state["rp_active_symbol"] = b.symbol
-                    st.session_state["rp_ctx_cache"][b.symbol] = fetch_research_context(client, b.url_path)
+                    st.session_state["rp_ctx_cache"][b.symbol] = fetch_research_context(
+                        client, b.url_path
+                    )
 
         if st.session_state["rp_bundles"]:
+            st.markdown("---")
             loaded_syms = sorted(st.session_state["rp_bundles"].keys())
-            cur_idx = loaded_syms.index(st.session_state["rp_active_symbol"]) if st.session_state["rp_active_symbol"] in loaded_syms else 0
-            st.session_state["rp_active_symbol"] = st.selectbox("Active Company", loaded_syms, index=cur_idx)
-
-    # 6-Stage Stepper Row
-    step_cols = st.columns(6)
-    for idx, (num, stg_lbl, title, _desc) in enumerate(STAGES):
-        is_act = num == active_stage
-        cls = "stage-pill-active" if is_act else "stage-pill"
-        num_cls = "stage-num stage-num-active" if is_act else "stage-num"
-        with step_cols[idx]:
-            st.markdown(
-                f"""
-                <div class="{cls}">
-                    <div><span class="{num_cls}">{num}</span><span class="stage-label">{stg_lbl}</span></div>
-                    <div class="stage-name">{title}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
+            cur_idx = (
+                loaded_syms.index(st.session_state["rp_active_symbol"])
+                if st.session_state["rp_active_symbol"] in loaded_syms
+                else 0
             )
-            if st.button(f"Stage {num}", key=f"btn_stg_{num}", width="stretch"):
-                st.session_state["rp_stage"] = num
-                st.rerun()
+            st.session_state["rp_active_symbol"] = st.selectbox(
+                "Active Company (Stages 2–6)", loaded_syms, index=cur_idx
+            )
 
-    st.markdown("")
-    _, s_tag, s_title, s_desc = STAGES[active_stage - 1]
+    # Clean Horizontal Stage Selector (replaces cluttered 6-box card wall)
+    stage_labels = {s[0]: s[1] for s in STAGES}
+    cur_stage = st.segmented_control(
+        "Pipeline Stage",
+        options=[s[0] for s in STAGES],
+        format_func=lambda num: stage_labels[num],
+        default=st.session_state["rp_stage"],
+        key="rp_stage_seg",
+    )
+    if cur_stage is not None:
+        st.session_state["rp_stage"] = cur_stage
+    active_stage = st.session_state["rp_stage"]
+
+    _, s_title, s_desc = STAGES[active_stage - 1]
     st.markdown(
         f"""
         <div class="stage-card">
-            <div class="stage-label">{s_tag}</div>
-            <div class="stage-name" style="font-size:1.45rem;">{s_title}</div>
-            <div style="color:#475569; font-size:0.92rem; margin-top:4px;">{s_desc}</div>
+            <div class="stage-name" style="font-size:1.3rem;">{s_title}</div>
+            <div style="color:#475569; font-size:0.9rem; margin-top:2px;">{s_desc}</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -141,146 +149,210 @@ def render() -> None:
     bundle = st.session_state["rp_bundles"].get(active_sym) if active_sym else None
 
     if active_stage >= 2 and bundle is None:
-        st.info("Load or select an SME company in **Stage 1** or via **Find SME on Screener.in** in the sidebar.")
+        st.info(
+            "Select or search an SME in **1. Growth Scanner** (or use **Search Screener.in** in the sidebar) to begin Stages 2–6."
+        )
         return
 
-    if bundle is not None and bundle.symbol not in st.session_state["rp_ctx_cache"]:
-        with st.spinner(f"Loading concalls, documents & industry peers for {bundle.symbol}..."):
-            st.session_state["rp_ctx_cache"][bundle.symbol] = fetch_research_context(client, bundle.url_path)
+    if bundle is not None and active_stage >= 2:
+        f = bundle.fundamental
+        t = bundle.technical
+        with st.container(border=True):
+            c_info = st.columns([2.4, 1, 1, 1, 1, 1])
+            c_info[0].markdown(f"**{bundle.name}** (`{bundle.symbol}`) · {f.sector or '—'} / {f.industry or '—'}")
+            c_info[1].metric("CMP", f"₹{t.cmp or f.cmp or '—'}")
+            c_info[2].metric("MCap", f"₹{f.market_cap_cr or '—'} Cr")
+            c_info[3].metric("ROCE", f"{f.roce_pct or '—'}%")
+            c_info[4].metric("20 DEMA", f"{t.pct_above_dema20 or '—'}%")
+            c_info[5].metric("RSI (14)", f"{t.rsi_14 or '—'}")
+
+        if bundle.symbol not in st.session_state["rp_ctx_cache"]:
+            with st.spinner(f"Loading concalls, filings & industry peers for {bundle.symbol}..."):
+                st.session_state["rp_ctx_cache"][bundle.symbol] = fetch_research_context(
+                    client, bundle.url_path
+                )
 
     ctx = st.session_state["rp_ctx_cache"].get(bundle.symbol, {}) if bundle else {}
     memo = memo_store.get(bundle.symbol) if bundle else {}
 
+    # ---------------- STAGE 1 ----------------
     if active_stage == 1:
-        c1, c2, c3, c4, c5 = st.columns([1.4, 1, 1, 1, 1.2])
-        board = c1.selectbox("SME Board", ["NSE SME Emerge", "BSE SME", "Both (NSE Emerge + BSE SME)"])
-        min_roce = c2.number_input("Min ROCE %", -50.0, 60.0, 14.0, 2.0)
-        min_sales_gr = c3.number_input("Min Sales Gr %", -50.0, 100.0, 12.0, 2.0)
-        min_pat_gr = c4.number_input("Min PAT Gr %", -50.0, 100.0, 15.0, 2.0)
-        max_scan = c5.slider("Scan Top N", 5, 80, 20, 5)
+        with st.container(border=True):
+            c1, c2, c3, c4, c5 = st.columns([1.4, 1, 1, 1, 1.1])
+            board = c1.selectbox("SME Board", ["NSE SME Emerge", "BSE SME", "Both (NSE Emerge + BSE SME)"])
+            min_roce = c2.number_input("Min ROCE %", -50.0, 60.0, 14.0, 2.0)
+            min_sales_gr = c3.number_input("Min Sales Gr %", -50.0, 100.0, 12.0, 2.0)
+            min_pat_gr = c4.number_input("Min PAT Gr %", -50.0, 100.0, 15.0, 2.0)
+            max_scan = c5.number_input("Audit Top N", 5, 60, 20, 5)
 
-        t1, t2, t3 = st.columns(3)
-        req_20dema = t1.checkbox("Require Above 20 DEMA", value=True)
-        req_200dema = t2.checkbox("Require Above 200 DEMA (if data exists)", value=True)
-        req_rsi_high = t3.checkbox("RSI > 40 & <=25% down from 52W/ATH", value=True)
+            t1, t2, t3, t4 = st.columns([1, 1.2, 1.2, 1.2])
+            req_20dema = t1.checkbox("Above 20 DEMA", value=True)
+            req_200dema = t2.checkbox("Above 200 DEMA (if data)", value=True)
+            req_rsi_high = t3.checkbox("RSI > 40 & <=25% off High", value=True)
+            run_s1 = t4.button("Run Stage 1 Funnel", type="primary", width="stretch")
 
-        if st.button("Run Stage 1 Subtraction Funnel", type="primary"):
-            prog = st.progress(0.0, text="Loading universe...")
-            uni = client.fetch_universe(board, progress_cb=lambda f, m: prog.progress(min(0.4, f * 0.4), text=m))
+        if run_s1:
+            prog = st.progress(0.0, text="Filtering SME universe...")
+            uni = client.fetch_universe(
+                board, progress_cb=lambda f, m: prog.progress(min(0.4, f * 0.4), text=m)
+            )
             st.session_state["rp_universe"] = uni
-            survivors = [u for u in uni if (u.roce_pct is not None and u.roce_pct >= min_roce) and (u.qtr_sales_var_pct is None or u.qtr_sales_var_pct >= min_sales_gr - 10) and (u.np_qtr_cr is None or u.np_qtr_cr > 0)]
-            survivors.sort(key=lambda x: ((x.qtr_profit_var_pct or 0.0) + (x.roce_pct or 0.0)), reverse=True)
-            batch = survivors[:max_scan]
-            bundles = dict(st.session_state["rp_bundles"])
+            survivors = [
+                u for u in uni
+                if (u.roce_pct is not None and u.roce_pct >= min_roce)
+                and (u.qtr_sales_var_pct is None or u.qtr_sales_var_pct >= min_sales_gr - 10)
+                and (u.np_qtr_cr is None or u.np_qtr_cr > 0)
+            ]
+            survivors.sort(
+                key=lambda x: ((x.qtr_profit_var_pct or 0.0) + (x.roce_pct or 0.0)),
+                reverse=True,
+            )
+            batch = survivors[: int(max_scan)]
             for idx, item in enumerate(batch, start=1):
                 prog.progress(0.4 + 0.6 * (idx / max(len(batch), 1)), text=f"Auditing {idx}/{len(batch)}: {item.symbol}")
                 try:
                     b = scan_single_company(client, item)
-                    bundles[b.symbol] = b
+                    st.session_state["rp_bundles"][b.symbol] = b
                 except Exception:
                     pass
             prog.empty()
-            st.session_state["rp_bundles"] = bundles
-            df_all = build_scan_dataframe([bundles[u.symbol] for u in batch if u.symbol in bundles])
+
+            df_all = build_scan_dataframe(
+                [st.session_state["rp_bundles"][u.symbol] for u in batch if u.symbol in st.session_state["rp_bundles"]]
+            )
             if not df_all.empty:
-                m = (df_all["ROCE %"].fillna(-999) >= min_roce) & (df_all["Sales Gr %"].fillna(-999) >= min_sales_gr) & (df_all["PAT Gr %"].fillna(-999) >= min_pat_gr)
+                m = (
+                    (df_all["ROCE %"].fillna(-999) >= min_roce)
+                    & (df_all["Sales Gr %"].fillna(-999) >= min_sales_gr)
+                    & (df_all["PAT Gr %"].fillna(-999) >= min_pat_gr)
+                )
                 if req_20dema:
                     m &= df_all["vs 20DEMA %"].notna() & (df_all["vs 20DEMA %"] > 0)
                 if req_200dema:
                     m &= df_all["vs 200DEMA %"].isna() | (df_all["vs 200DEMA %"] > 0)
                 if req_rsi_high:
                     m &= df_all["RSI (14)"].notna() & (df_all["RSI (14)"] >= 40.0)
-                    m &= (df_all["From 52W High %"].fillna(-999) >= -25.0) | (df_all["From ATH %"].fillna(-999) >= -25.0)
+                    m &= (df_all["From 52W High %"].fillna(-999) >= -25.0) | (
+                        df_all["From ATH %"].fillna(-999) >= -25.0
+                    )
                 st.session_state["rp_shortlist_df"] = df_all[m].reset_index(drop=True)
-                if not st.session_state["rp_shortlist_df"].empty:
-                    st.session_state["rp_active_symbol"] = st.session_state["rp_shortlist_df"].iloc[0]["Symbol"]
-                elif not df_all.empty:
-                    st.session_state["rp_active_symbol"] = df_all.iloc[0]["Symbol"]
 
+        # Show either Stage 1 shortlist or any audited companies already in session
         short_df = st.session_state["rp_shortlist_df"]
-        if not short_df.empty:
-            cols = ["Symbol", "Company", "Sector", "ROCE %", "Sales Gr %", "PAT Gr %", "Qtr Sales YoY %", "Qtr PAT YoY %", "vs 20DEMA %", "vs 200DEMA %", "RSI (14)", "From 52W High %", "From ATH %", "Red Flags"]
-            st.dataframe(short_df[cols], width="stretch", hide_index=True)
-            sel = st.selectbox("Promote Candidate to Stage 2", short_df["Symbol"].tolist())
-            if st.button("Proceed to Stage 2 →", type="primary"):
-                st.session_state["rp_active_symbol"] = sel
-                st.session_state["rp_stage"] = 2
-                st.rerun()
+        if short_df.empty and st.session_state["rp_bundles"]:
+            short_df = build_scan_dataframe(list(st.session_state["rp_bundles"].values()))
 
+        if not short_df.empty:
+            st.caption("Click any company name to promote it into **Stage 2 (Stress-Testing)**.")
+            s1_cols = [
+                {"key": "Symbol", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
+                {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
+                {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
+                {"key": "Sales Gr %", "label": "Sales Gr", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "PAT Gr %", "label": "PAT Gr", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
+                {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
+                {"key": "RSI (14)", "label": "RSI", "weight": 0.55, "fmt": "1f", "align": "right"},
+                {"key": "From 52W High %", "label": "52W High", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
+                {"key": "Red Flags", "label": "Flags", "weight": 0.5, "fmt": "int", "align": "right"},
+            ]
+            picked = render_fixed_clickable_table(
+                df=short_df,
+                columns=s1_cols,
+                click_col="Company",
+                id_col="Symbol",
+                table_key="rp_s1_tbl",
+                page_size=10,
+                selected_id=st.session_state.get("rp_active_symbol"),
+            )
+            if picked and picked in st.session_state["rp_bundles"]:
+                st.session_state["rp_active_symbol"] = picked
+                if st.button(f"Proceed to Stage 2 with {picked} →", type="primary"):
+                    st.session_state["rp_stage"] = 2
+                    st.rerun()
+
+    # ---------------- STAGE 2 ----------------
     elif active_stage == 2:
         f = bundle.fundamental
         stress = compute_stress_test(bundle.raw_tables)
-        st.subheader(f"{bundle.name} ({bundle.symbol}) — Verdict: {stress['verdict']}")
+        st.markdown(f"**Stress-Test Verdict:** `{stress['verdict']}`")
+
         m1, m2, m3, m4, m5 = st.columns(5)
         m1.metric("3Y CFO / PAT", f"{stress['cfo_3y_ratio']}x" if stress["cfo_3y_ratio"] is not None else "—")
         m2.metric("Debt / Equity", f"{f.debt_to_equity}x" if f.debt_to_equity is not None else "—")
-        m3.metric("Debt / CFO (yrs)", f"{stress['latest_debt_payback']} yrs" if stress["latest_debt_payback"] is not None else "—")
+        m3.metric("Debt / CFO", f"{stress['latest_debt_payback']} yrs" if stress["latest_debt_payback"] is not None else "—")
         m4.metric("Other Income % PBT", f"{stress['latest_oi_share']}%" if stress["latest_oi_share"] is not None else "—")
         m5.metric("Debtor / WC Days", f"{f.debtor_days or '-'} / {f.working_capital_days or '-'}")
 
         if stress["stress_notes"]:
             for note in stress["stress_notes"]:
-                st.warning(f"Stress Flag: {note}")
+                st.markdown(f'<div class="flag-red">{note}</div>', unsafe_allow_html=True)
         else:
-            st.success("Balance sheet, working capital, and cash conversion passed stress testing.")
+            st.markdown('<div class="flag-green">Balance sheet, working capital, and cash conversion passed stress testing.</div>', unsafe_allow_html=True)
 
         cyc_df: pd.DataFrame = stress["cycle_df"]
         if not cyc_df.empty:
-            st.dataframe(cyc_df, width="stretch", hide_index=True)
             ch1, ch2 = st.columns(2)
             with ch1:
                 fig_norm = go.Figure()
                 fig_norm.add_trace(go.Bar(x=cyc_df["Year"], y=cyc_df["Reported PBT"], name="Reported PBT", marker_color="#14213D"))
-                fig_norm.add_trace(go.Bar(x=cyc_df["Year"], y=cyc_df["Normalised PBT (ex-OI)"], name="Normalised PBT (ex-OI)", marker_color="#B89348"))
-                fig_norm.add_trace(go.Scatter(x=cyc_df["Year"], y=cyc_df["CFO"], name="CFO", mode="lines+markers", line=dict(color="#0F766E", width=2.4)))
-                fig_norm.update_layout(template="plotly_white", title="Normalised Core PBT vs CFO", barmode="group", height=330)
+                fig_norm.add_trace(go.Bar(x=cyc_df["Year"], y=cyc_df["Normalised PBT (ex-OI)"], name="Normalised PBT", marker_color="#B89348"))
+                fig_norm.add_trace(go.Scatter(x=cyc_df["Year"], y=cyc_df["CFO"], name="CFO", mode="lines+markers", line=dict(color="#0F766E", width=2.3)))
+                fig_norm.update_layout(title="Normalised Core PBT vs CFO", barmode="group", height=320, margin=dict(l=16, r=16, t=44, b=20))
                 show_clean_chart(fig_norm, key=f"rp_norm_{bundle.symbol}")
             with ch2:
                 fig_wc = go.Figure()
                 for col, clr in [("Debtor Days", "#14213D"), ("Inventory Days", "#B89348"), ("WC Days", "#0F766E")]:
                     if cyc_df[col].notna().any():
                         fig_wc.add_trace(go.Scatter(x=cyc_df["Year"], y=cyc_df[col], mode="lines+markers", name=col, line=dict(color=clr)))
-                fig_wc.update_layout(template="plotly_white", title="Working Capital Cycle (Days)", height=330)
+                fig_wc.update_layout(title="Working Capital Cycle (Days)", height=320, margin=dict(l=16, r=16, t=44, b=20))
                 show_clean_chart(fig_wc, key=f"rp_wc_{bundle.symbol}")
 
-        if st.button("Proceed to Stage 3 →", type="primary"):
+            with st.expander("Full Multi-Year Stress Cycle Table"):
+                st.dataframe(cyc_df, width="stretch", hide_index=True, key=f"rp_cyc_tbl_{bundle.symbol}")
+
+        if st.button("Proceed to Stage 3 (Concalls & Reports) →", type="primary"):
             st.session_state["rp_stage"] = 3
             st.rerun()
 
+    # ---------------- STAGE 3 ----------------
     elif active_stage == 3:
-        st.subheader(f"{bundle.name} ({bundle.symbol}) — Concalls, Filings & Guidance")
         docs = ctx.get("docs", {})
-        d1, d2, d3 = st.columns(3)
-        with d1:
-            st.markdown("**Concall Transcripts, PPTs & Audio**")
-            for item in docs.get("concalls", [])[:10]:
-                st.markdown(f"- [{item['label']}]({item['url']}) — *{item['context'][:70]}*")
-        with d2:
-            st.markdown("**Annual Reports & DRHP**")
-            for item in docs.get("annual_reports", [])[:6]:
-                st.markdown(f"- [{item['label']}]({item['url']})")
-        with d3:
-            st.markdown("**Recent Announcements**")
-            for item in docs.get("announcements", [])[:8]:
-                st.markdown(f"- [{item['label'][:85]}]({item['url']})")
+        res = render_autonomous_doc_reader(client, docs=docs, symbol=bundle.symbol, key_prefix="rp_s3")
+
+        with st.expander("All Raw Document Links (Concalls, Annual Reports & Announcements)"):
+            d1, d2, d3 = st.columns(3)
+            with d1:
+                st.markdown("**Concalls & PPTs**")
+                for item in docs.get("concalls", [])[:10]:
+                    st.markdown(f"- [{item['label']}]({item['url']}) — *{item['context'][:60]}*")
+            with d2:
+                st.markdown("**Annual Reports & DRHP**")
+                for item in docs.get("annual_reports", [])[:6]:
+                    st.markdown(f"- [{item['label']}]({item['url']})")
+            with d3:
+                st.markdown("**Announcements**")
+                for item in docs.get("announcements", [])[:8]:
+                    st.markdown(f"- [{item['label'][:80]}]({item['url']})")
 
         st.markdown("---")
         g1, g2 = st.columns(2)
-        prior_guidance = g1.text_area("Guided Last Year vs Delivered", value=memo.get("prior_guidance_vs_delivery", ""), height=120)
-        next_checkpoints = g2.text_area("Testable Checkpoints (Next 2 Quarters)", value=memo.get("next_2q_checkpoints", ""), height=120)
+        default_chk = memo.get("next_2q_checkpoints", "")
+        if res and not res.get("error") and not default_chk and res.get("guidance"):
+            default_chk = "\n".join(f"- {g}" for g in res["guidance"][:3])
+        prior_guidance = g1.text_area("Guided Last Year vs Delivered", value=memo.get("prior_guidance_vs_delivery", ""), height=110)
+        next_checkpoints = g2.text_area("Testable Checkpoints (Next 2 Quarters)", value=default_chk, height=110)
         if st.button("Save Stage 3 Notes"):
             memo["prior_guidance_vs_delivery"] = prior_guidance
             memo["next_2q_checkpoints"] = next_checkpoints
             memo_store.save(bundle.symbol, memo)
-            st.success("Saved.")
+            st.success("Saved Stage 3 notes.")
         if st.button("Proceed to Stage 4 →", type="primary"):
             st.session_state["rp_stage"] = 4
             st.rerun()
 
+    # ---------------- STAGE 4 ----------------
     elif active_stage == 4:
-        f = bundle.fundamental
         peers_df = pd.DataFrame(ctx.get("peers", []))
-        st.subheader(f"{bundle.name} ({bundle.symbol}) — {f.sector or '-'} / {f.industry or '-'}")
         if not peers_df.empty:
             i1, i2, i3, i4 = st.columns(4)
             i1.metric("Listed Peers", len(peers_df))
@@ -303,15 +375,43 @@ def render() -> None:
             st.session_state["rp_stage"] = 5
             st.rerun()
 
+    # ---------------- STAGE 5 ----------------
     elif active_stage == 5:
         peers_df = pd.DataFrame(ctx.get("peers", []))
-        st.subheader(f"{bundle.name} ({bundle.symbol}) — Peer Benchmarking")
         if not peers_df.empty:
             peers_df["Is Target"] = peers_df["Symbol"].eq(bundle.symbol)
-            st.dataframe(peers_df[["Symbol", "Company", "MCap (₹ Cr)", "ROCE %", "Qtr Sales YoY %", "Qtr PAT YoY %", "Qtr NPM %", "P/E", "Screener URL"]], width="stretch", hide_index=True, column_config={"Screener URL": st.column_config.LinkColumn("Screener", display_text="Open ↗")})
+            peer_cols = [
+                {"key": "Symbol", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
+                {"key": "Company", "label": "Peer Company", "weight": 2.2, "fmt": "str", "align": "left"},
+                {"key": "MCap (₹ Cr)", "label": "MCap Cr", "weight": 0.9, "fmt": "cr", "align": "right"},
+                {"key": "ROCE %", "label": "ROCE", "weight": 0.7, "fmt": "pct", "align": "right"},
+                {"key": "Qtr Sales YoY %", "label": "Sales YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "Qtr PAT YoY %", "label": "PAT YoY", "weight": 0.85, "fmt": "signed_pct", "align": "right"},
+                {"key": "Qtr NPM %", "label": "NPM", "weight": 0.65, "fmt": "pct", "align": "right"},
+                {"key": "P/E", "label": "P/E", "weight": 0.6, "fmt": "1f", "align": "right"},
+            ]
+            render_fixed_clickable_table(
+                df=peers_df,
+                columns=peer_cols,
+                click_col="Company",
+                id_col="Symbol",
+                table_key=f"rp_peers_tbl_{bundle.symbol}",
+                page_size=10,
+                selected_id=bundle.symbol,
+            )
             plot_p = peers_df.dropna(subset=["ROCE %", "Qtr Sales YoY %"]).copy()
             if not plot_p.empty:
-                fig_p = px.scatter(plot_p, x="Qtr Sales YoY %", y="ROCE %", color="Is Target", color_discrete_map={True: "#B89348", False: "#14213D"}, hover_name="Company", text="Symbol", title="Peer Positioning (Gold = Target SME)", height=380, template="plotly_white")
+                fig_p = px.scatter(
+                    plot_p,
+                    x="Qtr Sales YoY %",
+                    y="ROCE %",
+                    color="Is Target",
+                    color_discrete_map={True: "#B89348", False: "#14213D"},
+                    hover_name="Company",
+                    text="Symbol",
+                    title="Peer Positioning (Gold = Target SME)",
+                    height=370,
+                )
                 fig_p.update_traces(textposition="top center", textfont_size=10)
                 show_clean_chart(fig_p, key=f"rp_peers_{bundle.symbol}")
 
@@ -324,6 +424,7 @@ def render() -> None:
             st.session_state["rp_stage"] = 6
             st.rerun()
 
+    # ---------------- STAGE 6 ----------------
     elif active_stage == 6:
         f = bundle.fundamental
         t = bundle.technical
@@ -340,7 +441,6 @@ def render() -> None:
         ev_cr = (mcap + (latest_debt or 0.0)) if mcap > 0 else None
         cur_ev_ebitda = round(ev_cr / latest_ebitda, 1) if (ev_cr and latest_ebitda and latest_ebitda > 0) else None
 
-        st.subheader(f"{bundle.name} ({bundle.symbol}) — Fair Value & Margin of Safety")
         v1, v2, v3, v4 = st.columns(4)
         v1.metric("CMP", f"₹{cmp_val:,.2f}")
         v2.metric("P/E / PEG", f"{pe_cur or '—'} / {f.peg or '—'}")
@@ -376,6 +476,28 @@ def render() -> None:
 
         stress = compute_stress_test(bundle.raw_tables)
         if mos_pct is not None and mos_pct >= 15.0 and stress["verdict"] != "FAIL / CAUTION":
-            st.success(f"CONVICTION ZONE — Margin of Safety: +{mos_pct}% (Attractive below ₹{max_attractive_price:,.2f}).")
+            st.success(f"**CONVICTION ZONE** — Margin of Safety: **+{mos_pct}%** (Attractive below ₹{max_attractive_price:,.2f}).")
+            verdict_str = "CONVICTION ZONE"
         else:
-            st.warning(f"WATCH FLAG — Margin of Safety is {mos_pct if mos_pct is not None else 'N/A'}% (Stress: {stress['verdict']}). Target entry watch level: <= ₹{max_attractive_price:,.2f}." if max_attractive_price else "WATCH FLAG")
+            st.warning(
+                f"**WATCH FLAG** — Margin of Safety is **{mos_pct if mos_pct is not None else 'N/A'}%** (Stress: `{stress['verdict']}`). "
+                + (f"Attractive watch level: **<= ₹{max_attractive_price:,.2f}**." if max_attractive_price else "")
+            )
+            verdict_str = "WATCH FLAG"
+
+        memo_md = (
+            f"# {bundle.name} ({bundle.symbol}) — Six-Stage Note ({verdict_str})\n"
+            f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {BASE_URL}{bundle.url_path}\n\n"
+            f"- ROCE: {f.roce_pct}% | ROE: {f.roe_pct}% | D/E: {f.debt_to_equity}x | 3Y CFO/PAT: {stress['cfo_3y_ratio']}x\n"
+            f"- Guidance/Delivery: {memo.get('prior_guidance_vs_delivery', '—')}\n"
+            f"- Checkpoints: {memo.get('next_2q_checkpoints', '—')}\n"
+            f"- Industry: {memo.get('demand_driver', '—')} ({memo.get('exposure_test', '—')})\n"
+            f"- Moat: {memo.get('moat_answer', '—')}\n"
+            f"- CMP: ₹{cmp_val} | Triangulated Fair Value: ₹{triangulated_fair} | Downside: ₹{downside_price} | MoS: {mos_pct}%\n"
+        )
+        st.download_button(
+            "Download 6-Stage Memo (.md)",
+            data=memo_md.encode("utf-8"),
+            file_name=f"{bundle.symbol}_6stage_memo.md",
+            mime="text/markdown",
+        )
