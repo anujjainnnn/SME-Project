@@ -188,6 +188,154 @@ def _universe_to_df(
     return pd.DataFrame(rows)
 
 
+def _apply_table_filter_bar(
+    df: pd.DataFrame,
+    key_prefix: str,
+    sort_options: list[str],
+    search_placeholder: str = "Company, symbol, or industry...",
+    extra_action: tuple[str, str, str] | None = None,
+) -> tuple[pd.DataFrame, bool]:
+    """Render Search + Sort + Filter button bar with Apply/Reset controls, returning (filtered_df, action_clicked)."""
+    f_state_key = f"{key_prefix}_filters_state"
+    default_filters: dict[str, Any] = {
+        "industry": [],
+        "board": [],
+        "min_mcap": 0.0,
+        "max_mcap": 50000.0,
+        "min_pe": 0.0,
+        "max_pe": 500.0,
+        "min_roce": -100.0,
+        "min_sales_yoy": -100.0,
+        "min_pat_yoy": -100.0,
+    }
+    if f_state_key not in st.session_state:
+        st.session_state[f_state_key] = dict(default_filters)
+    cur_f = st.session_state[f_state_key]
+
+    active_cnt = 0
+    if cur_f["industry"]:
+        active_cnt += 1
+    if cur_f["board"]:
+        active_cnt += 1
+    if cur_f["min_mcap"] > 0.0 or cur_f["max_mcap"] < 50000.0:
+        active_cnt += 1
+    if cur_f["min_pe"] > 0.0 or cur_f["max_pe"] < 500.0:
+        active_cnt += 1
+    if cur_f["min_roce"] > -100.0:
+        active_cnt += 1
+    if cur_f["min_sales_yoy"] > -100.0 or cur_f["min_pat_yoy"] > -100.0:
+        active_cnt += 1
+
+    avail_sorts = [c for c in sort_options if c in df.columns] or [sort_options[0]]
+    col_weights = [2.2, 1.15, 0.95, 1.15] if extra_action else [2.5, 1.25, 1.05]
+    cols = st.columns(col_weights)
+    search_q = cols[0].text_input(
+        "Search",
+        placeholder=search_placeholder,
+        key=f"{key_prefix}_search_q",
+        label_visibility="collapsed",
+    )
+    sort_col = cols[1].selectbox(
+        "Sort By",
+        avail_sorts,
+        index=0,
+        key=f"{key_prefix}_sort_by",
+        label_visibility="collapsed",
+    )
+
+    filter_lbl = f"Filters ({active_cnt})" if active_cnt else "Filters"
+    avail_industries = sorted(x for x in df["Industry"].dropna().unique().tolist() if str(x).strip() and str(x).strip() != "-") if "Industry" in df.columns else []
+    avail_boards = sorted(x for x in df["Board"].dropna().unique().tolist() if str(x).strip()) if "Board" in df.columns else []
+
+    with cols[2].popover(filter_lbl, width="stretch"):
+        with st.form(f"{key_prefix}_filter_form", border=False):
+            p1, p2 = st.columns(2)
+            sel_ind = p1.multiselect("Industry", avail_industries, default=[x for x in cur_f["industry"] if x in avail_industries]) if avail_industries else []
+            sel_board = p2.multiselect("Board", avail_boards, default=[x for x in cur_f["board"] if x in avail_boards]) if avail_boards else []
+            n1, n2, n3 = st.columns(3)
+            min_mcap = n1.number_input("Min MCap (Cr)", 0.0, 50000.0, float(cur_f["min_mcap"]), 25.0)
+            max_mcap = n2.number_input("Max MCap (Cr)", 0.0, 50000.0, float(cur_f["max_mcap"]), 100.0)
+            min_roce = n3.number_input("Min ROCE %", -100.0, 100.0, float(cur_f["min_roce"]), 5.0)
+            n4, n5, n6, n7 = st.columns(4)
+            min_pe = n4.number_input("Min P/E", 0.0, 500.0, float(cur_f["min_pe"]), 5.0)
+            max_pe = n5.number_input("Max P/E", 0.0, 500.0, float(cur_f["max_pe"]), 10.0)
+            min_sales = n6.number_input("Min Sales YoY %", -100.0, 500.0, float(cur_f["min_sales_yoy"]), 5.0)
+            min_pat = n7.number_input("Min PAT YoY %", -100.0, 500.0, float(cur_f["min_pat_yoy"]), 5.0)
+
+            b1, b2 = st.columns(2)
+            apply_clicked = b1.form_submit_button("Apply Filters", type="primary", width="stretch")
+            reset_clicked = b2.form_submit_button("Reset", width="stretch")
+            if apply_clicked:
+                st.session_state[f_state_key] = {
+                    "industry": sel_ind,
+                    "board": sel_board,
+                    "min_mcap": min_mcap,
+                    "max_mcap": max_mcap,
+                    "min_pe": min_pe,
+                    "max_pe": max_pe,
+                    "min_roce": min_roce,
+                    "min_sales_yoy": min_sales,
+                    "min_pat_yoy": min_pat,
+                }
+                st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
+                st.rerun()
+            if reset_clicked:
+                st.session_state[f_state_key] = dict(default_filters)
+                st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
+                st.rerun()
+
+    action_clicked = False
+    if extra_action:
+        lbl, btn_key, help_txt = extra_action
+        action_clicked = cols[3].button(lbl, key=btn_key, width="stretch", help=help_txt)
+
+    view = df.copy()
+    if search_q.strip():
+        ql = search_q.strip().lower()
+        mask_q = view["Company"].str.lower().str.contains(ql, na=False) | view["Symbol"].str.lower().str.contains(ql, na=False)
+        if "Ticker" in view.columns:
+            mask_q |= view["Ticker"].str.lower().str.contains(ql, na=False)
+        if "Industry" in view.columns:
+            mask_q |= view["Industry"].str.lower().str.contains(ql, na=False)
+        view = view[mask_q]
+
+    cur_f = st.session_state[f_state_key]
+    if cur_f["industry"] and "Industry" in view.columns:
+        view = view[view["Industry"].isin(cur_f["industry"])]
+    if cur_f["board"] and "Board" in view.columns:
+        view = view[view["Board"].isin(cur_f["board"])]
+    if "MCap (₹ Cr)" in view.columns:
+        if cur_f["min_mcap"] > 0.0:
+            view = view[view["MCap (₹ Cr)"].fillna(-1.0) >= cur_f["min_mcap"]]
+        if cur_f["max_mcap"] < 50000.0:
+            view = view[view["MCap (₹ Cr)"].fillna(999999.0) <= cur_f["max_mcap"]]
+    if "P/E" in view.columns:
+        if cur_f["min_pe"] > 0.0:
+            view = view[view["P/E"].fillna(-1.0) >= cur_f["min_pe"]]
+        if cur_f["max_pe"] < 500.0:
+            view = view[view["P/E"].fillna(999999.0) <= cur_f["max_pe"]]
+    if "ROCE %" in view.columns and cur_f["min_roce"] > -100.0:
+        view = view[view["ROCE %"].fillna(-999.0) >= cur_f["min_roce"]]
+
+    sales_col = next((c for c in ("Qtr Sales Var %", "Qtr Sales YoY %", "Sales Gr %") if c in view.columns), None)
+    if sales_col and cur_f["min_sales_yoy"] > -100.0:
+        view = view[view[sales_col].fillna(-999.0) >= cur_f["min_sales_yoy"]]
+    pat_col = next((c for c in ("Qtr Profit Var %", "Qtr PAT YoY %", "PAT Gr %") if c in view.columns), None)
+    if pat_col and cur_f["min_pat_yoy"] > -100.0:
+        view = view[view[pat_col].fillna(-999.0) >= cur_f["min_pat_yoy"]]
+
+    if sort_col in view.columns:
+        asc = sort_col == "P/E"
+        view = view.sort_values(sort_col, ascending=asc, na_position="last").reset_index(drop=True)
+    else:
+        view = view.reset_index(drop=True)
+
+    if active_cnt or search_q.strip():
+        st.caption(f"Showing **{len(view)}** of **{len(df)}** companies matching filters.")
+
+    return view, action_clicked
+
+
 def _enrich_visible_industries(
     client: ScreenerClient,
     u_view: pd.DataFrame,
@@ -549,39 +697,25 @@ def render() -> None:
         if uni_df.empty:
             st.info("No SME universe loaded yet. Click **Reload Universe** in the sidebar.")
         else:
-            u_c1, u_c2, u_c3, u_c4, u_c5 = st.columns([2.0, 1.3, 1.0, 0.9, 1.2])
-            u_q = u_c1.text_input("Search across all SMEs", placeholder="Company, symbol, or industry...")
-            avail_industries = sorted(x for x in uni_df["Industry"].unique().tolist() if str(x).strip())
-            u_ind = u_c2.multiselect("Industry", avail_industries)
-            u_board = u_c3.multiselect("Board", sorted(uni_df["Board"].unique().tolist()))
-            u_min_roce = u_c4.number_input("Min ROCE %", -100.0, 80.0, 0.0, 2.0)
-            with u_c5:
-                st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
-                if st.button("Load All Industries", key="btn_load_all_ind", width="stretch", help="Map Screener industry names across all 690+ SMEs (cached in SQLite)."):
-                    pbar_ind = st.progress(0.0, text="Mapping Screener industries...")
-                    industry_map = client.fetch_all_symbol_industries(
-                        progress_cb=lambda frac, msg: pbar_ind.progress(min(1.0, frac), text=msg)
-                    )
-                    pbar_ind.empty()
-                    st.rerun()
+            u_view, load_ind_clicked = _apply_table_filter_bar(
+                df=uni_df,
+                key_prefix="uni",
+                sort_options=["ROCE %", "MCap (₹ Cr)", "Qtr Sales Var %", "Qtr Profit Var %", "P/E", "CMP (₹)"],
+                search_placeholder="Search across all SMEs (company, symbol, industry)...",
+                extra_action=(
+                    "Load All Industries",
+                    "btn_load_all_ind",
+                    "Map Screener industry names across all 690+ SMEs (cached in SQLite).",
+                ),
+            )
+            if load_ind_clicked:
+                pbar_ind = st.progress(0.0, text="Mapping Screener industries...")
+                industry_map = client.fetch_all_symbol_industries(
+                    progress_cb=lambda frac, msg: pbar_ind.progress(min(1.0, frac), text=msg)
+                )
+                pbar_ind.empty()
+                st.rerun()
 
-            u_view = uni_df.copy()
-            if u_q.strip():
-                ql = u_q.strip().lower()
-                u_view = u_view[
-                    u_view["Symbol"].str.lower().str.contains(ql, na=False)
-                    | u_view["Ticker"].str.lower().str.contains(ql, na=False)
-                    | u_view["Company"].str.lower().str.contains(ql, na=False)
-                    | u_view["Industry"].str.lower().str.contains(ql, na=False)
-                ]
-            if u_ind:
-                u_view = u_view[u_view["Industry"].isin(u_ind)]
-            if u_board:
-                u_view = u_view[u_view["Board"].isin(u_board)]
-            if u_min_roce > 0:
-                u_view = u_view[u_view["ROCE %"].fillna(-999) >= u_min_roce]
-
-            u_view = u_view.sort_values("ROCE %", ascending=False, na_position="last").reset_index(drop=True)
             u_view = _enrich_visible_industries(client, u_view, universe, page_size=10)
             st.caption("Click any company name below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
             uni_cols_spec = [
@@ -646,6 +780,13 @@ def render() -> None:
                 horizontal=True,
             )
             view_df = filtered_df if show_scope.startswith("Passed") else all_df
+            if not view_df.empty:
+                view_df, _ = _apply_table_filter_bar(
+                    df=view_df,
+                    key_prefix="lead",
+                    sort_options=["Techno-Funda", "ROCE %", "MCap (₹ Cr)", "Sales Gr %", "PAT Gr %", "RSI (14)", "From 52W High %", "P/E"],
+                    search_placeholder="Search audited SMEs (company, symbol, industry)...",
+                )
             if view_df.empty:
                 st.warning("No audited SMEs matched the active rules. Switch to **All Audited** above or relax a rule in the sidebar.")
             else:
@@ -1037,27 +1178,20 @@ def render() -> None:
                         except Exception:
                             pass
 
-            wf1, wf2, wf3 = st.columns([2.2, 1.2, 1.0])
-            wl_q = wf1.text_input("Search Watchlist", placeholder="Company, symbol, or industry...", key="wl_search_q")
-            wl_board = wf2.multiselect("Board", sorted(wl_df["Board"].unique().tolist()), key="wl_board_filt")
-            with wf3:
-                st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
-                if st.button("Clear Watchlist", key="wl_clear_all", width="stretch"):
-                    watchlist_store.clear_all()
-                    st.rerun()
-
-            wl_view = wl_df.copy()
-            if wl_q.strip():
-                ql = wl_q.strip().lower()
-                wl_view = wl_view[
-                    wl_view["Symbol"].str.lower().str.contains(ql, na=False)
-                    | wl_view["Ticker"].str.lower().str.contains(ql, na=False)
-                    | wl_view["Company"].str.lower().str.contains(ql, na=False)
-                    | wl_view["Industry"].str.lower().str.contains(ql, na=False)
-                ]
-            if wl_board:
-                wl_view = wl_view[wl_view["Board"].isin(wl_board)]
-            wl_view = wl_view.reset_index(drop=True)
+            wl_view, clear_wl_clicked = _apply_table_filter_bar(
+                df=wl_df,
+                key_prefix="wl",
+                sort_options=["ROCE %", "MCap (₹ Cr)", "Qtr Sales Var %", "Qtr Profit Var %", "P/E", "CMP (₹)"],
+                search_placeholder="Search Watchlist (company, symbol, industry)...",
+                extra_action=(
+                    "Clear Watchlist",
+                    "wl_clear_all",
+                    "Remove all companies from your Watchlist.",
+                ),
+            )
+            if clear_wl_clicked:
+                watchlist_store.clear_all()
+                st.rerun()
 
             st.caption("Click any company name below to open its full Screener dossier.")
             wl_cols_spec = [

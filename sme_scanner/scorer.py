@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -298,17 +299,25 @@ def _load_bundled_bse_map() -> dict[str, str]:
     return {}
 
 
+def _clean_bse_digits(val: str) -> str:
+    """Strip Excel float suffix (e.g. '544919.0') and whitespace from a numeric code."""
+    s = str(val or "").strip().upper()
+    if re.fullmatch(r"\d+\.0+", s):
+        s = s.split(".", 1)[0]
+    return s
+
+
 def resolve_display_symbol(symbol: str, bse_id_map: dict[str, str] | None = None) -> str:
     """Resolve numeric BSE scrip codes (e.g. '544919') to readable alphabetic tickers (e.g. 'INFRAX')."""
-    sym = str(symbol or "").strip().upper()
+    sym = _clean_bse_digits(symbol)
     if not sym or sym in {"NAN", "NONE"}:
         return ""
     effective_map = _load_bundled_bse_map()
     if bse_id_map:
-        effective_map = {**effective_map, **{str(k).strip(): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
+        effective_map = {**effective_map, **{_clean_bse_digits(k): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
     if ":" in sym:
         exch, code = sym.split(":", 1)
-        code_clean = code.strip().upper()
+        code_clean = _clean_bse_digits(code)
         if code_clean.isdigit() and code_clean in effective_map:
             return f"BSE:{effective_map[code_clean]}"
         return f"{exch.strip().upper()}:{code_clean}"
@@ -329,18 +338,18 @@ def format_tradingview_symbol(
     bse_id_map: dict[str, str] | None = None,
 ) -> str:
     """Convert an SME symbol/board pair into TradingView EXCHANGE:SYMBOL format (using alphabetic BSE IDs)."""
-    sym = str(symbol or "").strip().upper()
+    sym = _clean_bse_digits(symbol)
     if not sym or sym in {"NAN", "NONE"}:
         return ""
 
     effective_map = _load_bundled_bse_map()
     if bse_id_map:
-        effective_map = {**effective_map, **{str(k).strip(): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
+        effective_map = {**effective_map, **{_clean_bse_digits(k): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
 
     if ":" in sym:
         exch, code = sym.split(":", 1)
         exch = exch.strip().upper()
-        code_clean = code.strip().upper()
+        code_clean = _clean_bse_digits(code)
         if code_clean.isdigit():
             exch = "BSE"
             if code_clean in effective_map:

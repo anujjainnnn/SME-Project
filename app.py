@@ -2,9 +2,79 @@
 
 from __future__ import annotations
 
+import importlib
+from pathlib import Path
+
 import streamlit as st
 
-from views import discovery_scanner, intraday_pulse, research_desk, six_stage_process
+from sme_scanner import (
+    canslim_intraday,
+    doc_reader,
+    fundamental,
+    models,
+    research_pipeline,
+    research_suite,
+    scorer,
+    screener_client,
+    technical,
+)
+from views import (
+    company_dossier,
+    discovery_scanner,
+    doc_reader_ui,
+    fixed_table,
+    intraday_pulse,
+    research_desk,
+    six_stage_process,
+)
+
+_WATCHED_MODULES = [
+    models,
+    technical,
+    fundamental,
+    screener_client,
+    scorer,
+    canslim_intraday,
+    research_pipeline,
+    research_suite,
+    doc_reader,
+    fixed_table,
+    doc_reader_ui,
+    company_dossier,
+    discovery_scanner,
+    intraday_pulse,
+    six_stage_process,
+    research_desk,
+]
+
+
+@st.cache_resource
+def _module_mtime_cache() -> dict[str, float]:
+    """Track loaded module timestamps so git-pull updates reload without requiring manual Reboot."""
+    mtimes: dict[str, float] = {}
+    for mod in _WATCHED_MODULES:
+        fpath = getattr(mod, "__file__", None)
+        if fpath and Path(fpath).exists():
+            mtimes[mod.__name__] = Path(fpath).stat().st_mtime
+    return mtimes
+
+
+def _reload_updated_submodules() -> None:
+    """Reload any submodule whose .py file changed on disk since this worker started."""
+    recorded = _module_mtime_cache()
+    changed = False
+    for mod in _WATCHED_MODULES:
+        fpath = getattr(mod, "__file__", None)
+        if not fpath or not Path(fpath).exists():
+            continue
+        cur_mtime = Path(fpath).stat().st_mtime
+        if cur_mtime > recorded.get(mod.__name__, 0.0) or changed:
+            importlib.reload(mod)
+            recorded[mod.__name__] = cur_mtime
+            changed = True
+
+
+_reload_updated_submodules()
 
 st.set_page_config(
     page_title="SME Equity Research & Scanner",
