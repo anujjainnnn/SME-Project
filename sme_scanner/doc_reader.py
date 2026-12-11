@@ -54,8 +54,10 @@ CAUTION_TONE_KW = (
 
 def _clean_pdf_text(raw_text: str) -> str:
     """Normalize PDF breaks, strip page headers, timestamps, moderator fluff, and raw table number rows."""
-    # Rejoin words broken across PDF line endings
+    # Rejoin words and decimals broken across PDF line endings
     text = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", raw_text)
+    text = re.sub(r"(\d)\.\s*\n\s*(\d)", r"\1.\2", text)
+    text = re.sub(r"\b(\d{1,3})\.\s+(?=\d)", r"\1.", text)
     cleaned_lines: list[str] = []
     for line in text.splitlines():
         ln = re.sub(r"\s+", " ", line).strip()
@@ -103,11 +105,12 @@ def _split_sentences(text: str) -> list[str]:
     cleaned_doc = _clean_pdf_text(text)
     # Collapse single line wraps inside paragraphs before sentence splitting
     cleaned_doc = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned_doc)
-    raw = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9₹])|\n{2,}", cleaned_doc)
+    cleaned_doc = re.sub(r"\b(\d{1,3})\.\s+(?=\d)", r"\1.", cleaned_doc)
+    raw = re.split(r"(?<=[.!?])\s+(?=[A-Z₹\(])|\n{2,}", cleaned_doc)
     out: list[str] = []
     for chunk in raw:
         c = _clean_sentence(chunk)
-        if 48 <= len(c) <= 360:
+        if 48 <= len(c) <= 480:
             low = c.lower()
             words = c.split()
             # Ensure prose quality (avoid broken fragments or pure financial rows)
@@ -161,19 +164,67 @@ def _top_sentences(
     return picked
 
 
-def _extract_key_numbers(text: str, limit: int = 8) -> list[str]:
-    hits: list[str] = []
-    for m in re.finditer(
-        r"([^.\n]{15,120}(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:cr|crore|lakh|lakhs)[^.\n]{0,80})",
-        text,
+def _extract_financial_figure_stories(sentences: list[str], limit: int = 8) -> tuple[list[dict[str, str]], str]:
+    """Turn complete sentences containing ₹ Cr/Lakhs figures into categorized storyline items (no mid-phrase slices)."""
+    cur_pat = re.compile(
+        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lakhs|mn|billion)",
         flags=re.IGNORECASE,
-    ):
-        clean = _clean_sentence(m.group(1))
-        if 30 <= len(clean) <= 220 and clean not in hits:
-            hits.append(clean)
-        if len(hits) >= limit:
+    )
+    pct_pat = re.compile(r"[+\-]?\d+(?:\.\d+)?\s*%")
+
+    def _classify_topic(low: str) -> str:
+        if any(k in low for k in ("order book", "orderbook", "tender", "contract", "backlog", "pipeline")):
+            return "Order Book & Pipeline"
+        if any(k in low for k in ("capex", "expansion", "plant", "machinery", "facility", "commission", "greenfield", "brownfield")):
+            return "Capex & Expansion"
+        if any(k in low for k in ("margin", "opm", "ebitda", "pat", "net profit", "bps")):
+            return "Margins & Profitability"
+        if any(k in low for k in ("debt", "borrowing", "working capital", "receivable", "debtor", "inventory", "cash")):
+            return "Balance Sheet & Working Capital"
+        if any(k in low for k in ("revenue", "sales", "turnover", "standalone", "consolidated", "subsidiary", "h1", "q1", "q2", "q3", "q4", "fy")):
+            return "Revenue & Consolidation"
+        return "Financial Highlight"
+
+    scored: list[tuple[int, str]] = []
+    for s in sentences:
+        cur_hits = cur_pat.findall(s)
+        if not cur_hits:
+            continue
+        low = s.lower()
+        pct_hits = pct_pat.findall(s)
+        # Prefer rich sentences (multiple figures, comparisons like 'up from', margin/growth context)
+        score = len(cur_hits) * 3 + len(pct_hits) * 2
+        if any(k in low for k in ("up from", "compared", "versus", "yoy", "cagr", "margin", "revenue", "ebitda", "pat", "order", "capex")):
+            score += 2
+        scored.append((score, s))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    items: list[dict[str, str]] = []
+    seen_prefix: list[str] = []
+    for _, s in scored:
+        norm = s[:60].lower()
+        if any(norm in x for x in seen_prefix):
+            continue
+        seen_prefix.append(norm)
+        cur_hits = [re.sub(r"\s+", " ", h).strip() for h in cur_pat.findall(s)]
+        pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
+        badges = ", ".join((cur_hits + pct_hits)[:4])
+        topic = _classify_topic(s.lower())
+        items.append({"topic": topic, "badges": badges, "story": s})
+        if len(items) >= limit:
             break
-    return hits
+
+    if not items:
+        return [], ""
+
+    lead_parts = [f"**{it['topic']}** ({it['badges']}): {it['story']}" for it in items[:2]]
+    summary = "Key financial numbers from this filing form a clear picture — " + " ".join(
+        it["story"].rstrip(".") + "." for it in items[:2]
+    )
+    if len(items) > 2:
+        summary += f" Further management disclosures cover **{', '.join(dict.fromkeys(it['topic'] for it in items[2:]))}**."
+    _ = lead_parts
+    return items, summary
 
 
 def _optional_gemini_summary(text: str, doc_title: str) -> str | None:
@@ -351,7 +402,7 @@ def extract_pdf_highlights(
     order_demand = _top_sentences(sentences, ORDER_DEMAND_KW, limit=6, seen=seen)
     capex = _top_sentences(sentences, CAPEX_KW, limit=5, seen=seen)
     risks = _top_sentences(sentences, RISK_KW, limit=5, seen=seen)
-    key_numbers = _extract_key_numbers(full_text, limit=6)
+    key_numbers, key_numbers_story = _extract_financial_figure_stories(sentences, limit=8)
     targets = _extract_quant_targets(full_text)
 
     low_all = full_text.lower()
@@ -385,6 +436,7 @@ def extract_pdf_highlights(
         "capex": capex,
         "risks": risks,
         "key_numbers": key_numbers,
+        "key_numbers_story": key_numbers_story,
         "targets": targets,
         "executive_story": executive_story,
         "story_chapters": story_chapters,
@@ -401,7 +453,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v2::{url.strip()}"
+    cache_key = f"pdf_story_v3::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:

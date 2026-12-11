@@ -165,9 +165,15 @@ def render_autonomous_doc_reader(
                     st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
 
         if res.get("key_numbers"):
-            with st.expander(f"Key Financial Figures Mentioned ({len(res['key_numbers'])})"):
+            with st.expander(f"Key Financial Figures & Context ({len(res['key_numbers'])})"):
+                if res.get("key_numbers_story"):
+                    st.info(res["key_numbers_story"])
                 for kn in res["key_numbers"]:
-                    st.write(f"• {kn}")
+                    if isinstance(kn, dict):
+                        badge = f" `{kn['badges']}`" if kn.get("badges") else ""
+                        st.markdown(f"**{kn.get('topic', 'Highlight')}**{badge} — {kn.get('story', '')}")
+                    else:
+                        st.write(f"• {kn}")
 
         kw = st.text_input(
             "Search inside cleaned transcript / report text",
