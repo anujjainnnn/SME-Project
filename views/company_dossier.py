@@ -17,6 +17,7 @@ from sme_scanner.scorer import WatchlistStore, resolve_display_symbol
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from sme_scanner.storyline import build_financial_storyline
 from sme_scanner.technical import compute_technical_dataframe
+from views.doc_reader_ui import render_autonomous_doc_reader
 
 
 PLOT_CONFIG = {"displayModeBar": False, "scrollZoom": False}
@@ -472,16 +473,18 @@ def render_screener_dossier(
         with d_tabs[9]:
             ctx = fetch_research_context(client, bundle.url_path)
             docs = ctx.get("docs", {})
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                st.markdown("**Concalls & PPTs**")
-                for item in docs.get("concalls", [])[:10]:
-                    st.markdown(f"- [{item['label']}]({item['url']}) — *{item['context'][:60]}*")
-            with c2:
-                st.markdown("**Annual Reports & DRHP**")
-                for item in docs.get("annual_reports", [])[:6]:
-                    st.markdown(f"- [{item['label']}]({item['url']})")
-            with c3:
-                st.markdown("**Announcements**")
-                for item in docs.get("announcements", [])[:8]:
-                    st.markdown(f"- [{item['label'][:80]}]({item['url']})")
+            render_autonomous_doc_reader(client, docs=docs, symbol=bundle.symbol, key_prefix=f"{key_prefix}_doc")
+            with st.expander("All Document Links (Concalls, Annual Reports & Announcements)"):
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    st.markdown("**Concalls & PPTs**")
+                    for item in docs.get("concalls", [])[:10]:
+                        st.markdown(f"- [{item['label']}]({item['url']}) — *{item['context'][:60]}*")
+                with c2:
+                    st.markdown("**Annual Reports & DRHP**")
+                    for item in docs.get("annual_reports", [])[:6]:
+                        st.markdown(f"- [{item['label']}]({item['url']})")
+                with c3:
+                    st.markdown("**Announcements**")
+                    for item in docs.get("announcements", [])[:8]:
+                        st.markdown(f"- [{item['label'][:80]}]({item['url']})")

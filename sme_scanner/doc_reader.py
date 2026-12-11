@@ -79,10 +79,15 @@ def _clean_pdf_text(raw_text: str) -> str:
                 "next question comes from", "participant:", "exchange plaza",
                 "bandra kurla complex", "regulation 30", "cin:", "registered office:",
                 "forward-looking statements", "disclaimer:", "conference call transcript",
+                "dear sir/madam", "dear sir / madam", "pursuant to regulation",
+                "yours faithfully", "company secretary", "compliance officer",
+                "strictly private & confidential", "safe harbor", "sub.:", "ref.:",
             )
         ):
             continue
-        # Drop pure numeric table rows from financial appendices
+        # Drop table-of-contents dot-leaders and pure numeric rows
+        if "...." in ln or re.search(r"\.{5,}", ln):
+            continue
         alpha_cnt = sum(ch.isalpha() for ch in ln)
         digit_cnt = sum(ch.isdigit() for ch in ln)
         if digit_cnt > 12 and alpha_cnt < 10:
@@ -101,35 +106,57 @@ def _clean_sentence(s: str) -> str:
     return s
 
 
-def _split_sentences(text: str) -> list[str]:
-    cleaned_doc = _clean_pdf_text(text)
-    # Collapse single line wraps inside paragraphs before sentence splitting
-    cleaned_doc = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned_doc)
-    cleaned_doc = re.sub(r"\b(\d{1,3})\.\s+(?=\d)", r"\1.", cleaned_doc)
-    raw = re.split(r"(?<=[.!?])\s+(?=[A-Z₹\(])|\n{2,}", cleaned_doc)
-    out: list[str] = []
+_DANGLING_END_RE = re.compile(
+    r"\b(?:of|and|or|the|a|an|in|on|at|to|for|from|by|with|between|including|per|vs)\.$",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_complete_prose_sentence(c: str) -> bool:
+    """Validate that an extracted chunk is a complete, faithful prose sentence from the PDF."""
+    if not (48 <= len(c) <= 480):
+        return False
+    words = c.split()
+    if len(words) < 7:
+        return False
+    if sum(ch.isalpha() for ch in c) < len(c) * 0.52:
+        return False
+    if c.count("(") != c.count(")"):
+        return False
+    if _DANGLING_END_RE.search(c):
+        return False
+    low = c.lower()
+    if any(
+        skip in low
+        for skip in (
+            "sebi (", "registered office", "cin:", "disclaimer", "this presentation",
+            "safe harbor", "no representation or warranty", "audit committee",
+            "yours faithfully", "dear sir", "submitting herewith",
+        )
+    ):
+        return False
+    return True
+
+
+def _split_page_sentences(page_num: int, page_text: str) -> list[tuple[int, str]]:
+    """Extract cleaned, complete sentences strictly from one PDF page, tagging each with its page number."""
+    cleaned_page = _clean_pdf_text(page_text)
+    cleaned_page = re.sub(r"(?<!\n)\n(?!\n)", " ", cleaned_page)
+    cleaned_page = re.sub(r"\b(\d{1,3})\.\s+(?=\d)", r"\1.", cleaned_page)
+    raw = re.split(r"(?<=[.!?])\s+(?=[A-Z₹\(])|\n{2,}", cleaned_page)
+    out: list[tuple[int, str]] = []
     for chunk in raw:
         c = _clean_sentence(chunk)
-        if 48 <= len(c) <= 480:
-            low = c.lower()
-            words = c.split()
-            # Ensure prose quality (avoid broken fragments or pure financial rows)
-            if len(words) < 7:
-                continue
-            if sum(ch.isalpha() for ch in c) < len(c) * 0.55:
-                continue
-            if any(
-                skip in low
-                for skip in (
-                    "sebi (", "registered office", "cin:", "disclaimer", "this presentation",
-                    "safe harbor", "no representation or warranty", "audit committee",
-                )
-            ):
-                continue
-            if not c.endswith((".", "!", "?")):
-                c += "."
-            out.append(c)
+        if not c.endswith((".", "!", "?")):
+            c += "."
+        if _is_complete_prose_sentence(c):
+            out.append((page_num, c))
     return out
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Extract cleaned, complete sentences from raw text (compatibility wrapper)."""
+    return [s for _, s in _split_page_sentences(1, text)]
 
 
 def _score_sentence(s: str, keywords: tuple[str, ...]) -> int:
@@ -141,33 +168,40 @@ def _score_sentence(s: str, keywords: tuple[str, ...]) -> int:
 
 
 def _top_sentences(
-    sentences: list[str], keywords: tuple[str, ...], limit: int = 6, seen: set[str] | None = None
+    sentences: list[tuple[int, str]] | list[str],
+    keywords: tuple[str, ...],
+    limit: int = 6,
+    seen: set[str] | None = None,
 ) -> list[str]:
     seen = seen if seen is not None else set()
-    scored: list[tuple[int, str]] = []
-    for s in sentences:
+    scored: list[tuple[int, int, str]] = []
+    for item in sentences:
+        pg, s = item if isinstance(item, tuple) else (0, item)
         if s in seen:
             continue
         sc = _score_sentence(s, keywords)
         if sc >= 2:
-            scored.append((sc, s))
+            scored.append((sc, pg, s))
     scored.sort(key=lambda x: x[0], reverse=True)
     picked: list[str] = []
-    for _, s in scored:
+    for _, pg, s in scored:
         norm = s[:65].lower()
         if any(norm in x.lower() for x in picked):
             continue
-        picked.append(s)
+        tagged = f"{s} [p. {pg}]" if pg > 0 else s
+        picked.append(tagged)
         seen.add(s)
         if len(picked) >= limit:
             break
     return picked
 
 
-def _extract_financial_figure_stories(sentences: list[str], limit: int = 8) -> tuple[list[dict[str, str]], str]:
-    """Turn complete sentences containing ₹ Cr/Lakhs figures into categorized storyline items (no mid-phrase slices)."""
+def _extract_financial_figure_stories(
+    sentences: list[tuple[int, str]] | list[str], limit: int = 8
+) -> tuple[list[dict[str, str]], str]:
+    """Turn complete sentences containing ₹ Cr/Lakhs figures into verified page-cited storyline items."""
     cur_pat = re.compile(
-        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:cr|crore|crores|lakh|lakhs|mn|billion)",
+        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh|mn|billion)",
         flags=re.IGNORECASE,
     )
     pct_pat = re.compile(r"[+\-]?\d+(?:\.\d+)?\s*%")
@@ -185,23 +219,23 @@ def _extract_financial_figure_stories(sentences: list[str], limit: int = 8) -> t
             return "Revenue & Consolidation"
         return "Financial Highlight"
 
-    scored: list[tuple[int, str]] = []
-    for s in sentences:
+    scored: list[tuple[int, int, str]] = []
+    for item in sentences:
+        pg, s = item if isinstance(item, tuple) else (0, item)
         cur_hits = cur_pat.findall(s)
         if not cur_hits:
             continue
         low = s.lower()
         pct_hits = pct_pat.findall(s)
-        # Prefer rich sentences (multiple figures, comparisons like 'up from', margin/growth context)
         score = len(cur_hits) * 3 + len(pct_hits) * 2
         if any(k in low for k in ("up from", "compared", "versus", "yoy", "cagr", "margin", "revenue", "ebitda", "pat", "order", "capex")):
             score += 2
-        scored.append((score, s))
+        scored.append((score, pg, s))
 
     scored.sort(key=lambda x: x[0], reverse=True)
     items: list[dict[str, str]] = []
     seen_prefix: list[str] = []
-    for _, s in scored:
+    for _, pg, s in scored:
         norm = s[:60].lower()
         if any(norm in x for x in seen_prefix):
             continue
@@ -210,25 +244,26 @@ def _extract_financial_figure_stories(sentences: list[str], limit: int = 8) -> t
         pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
         badges = ", ".join((cur_hits + pct_hits)[:4])
         topic = _classify_topic(s.lower())
-        items.append({"topic": topic, "badges": badges, "story": s})
+        page_lbl = f"p. {pg}" if pg > 0 else ""
+        items.append({"topic": topic, "badges": badges, "page": page_lbl, "story": s})
         if len(items) >= limit:
             break
 
     if not items:
         return [], ""
 
-    lead_parts = [f"**{it['topic']}** ({it['badges']}): {it['story']}" for it in items[:2]]
-    summary = "Key financial numbers from this filing form a clear picture — " + " ".join(
-        it["story"].rstrip(".") + "." for it in items[:2]
+    summary = "Directly from the PDF disclosures: " + " ".join(
+        it["story"].rstrip(".") + (f" ({it['page']})." if it["page"] else ".")
+        for it in items[:2]
     )
     if len(items) > 2:
-        summary += f" Further management disclosures cover **{', '.join(dict.fromkeys(it['topic'] for it in items[2:]))}**."
-    _ = lead_parts
+        topics_tail = ", ".join(dict.fromkeys(it["topic"] for it in items[2:]))
+        summary += f" Additional PDF figures cover **{topics_tail}**."
     return items, summary
 
 
-def _optional_gemini_summary(text: str, doc_title: str) -> str | None:
-    """If GEMINI_API_KEY / GOOGLE_API_KEY is configured, produce a storyline brief without PDF copy-paste."""
+def _optional_gemini_summary(grounded_text: str, doc_title: str) -> str | None:
+    """If GEMINI_API_KEY / GOOGLE_API_KEY is configured, produce a strictly PDF-grounded storyline brief."""
     api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if not api_key:
         try:
@@ -241,12 +276,13 @@ def _optional_gemini_summary(text: str, doc_title: str) -> str | None:
         return None
     try:
         prompt = (
-            f"You are an equity research analyst writing a clean storyline note for an Indian SME ({doc_title}). "
-            "Synthesize the document in fluent prose (DO NOT copy-paste disconnected sentences or transcript fluff) "
-            "using 4 short sections: **1) Business & Demand Story**, **2) Margin & Execution Trajectory**, "
-            "**3) Capex & Expansion Catalysts**, **4) Watchpoints & Management Conviction**. "
-            "Include every specific ₹ Cr figure, %, timeline, and guidance target mentioned.\n\n"
-            + text[:20000]
+            f"You are an equity research analyst summarizing ONLY the provided Indian SME PDF ({doc_title}).\n"
+            "STRICT GROUNDING RULE: Use ONLY numbers, dates, order values, capacity details, and commentary explicitly stated "
+            "in the [Page X] excerpts below. Cite [p. X] inline for key figures. NEVER invent, guess, extrapolate, or add external facts. "
+            "If a topic is not in the provided PDF text, explicitly write 'Not discussed in the sampled PDF pages.'\n\n"
+            "Write 4 concise storyline sections: **1) Business & Demand Story**, **2) Margin & Execution Trajectory**, "
+            "**3) Capex & Expansion Catalysts**, **4) Watchpoints & Management Conviction**.\n\n"
+            + grounded_text[:22000]
         )
         resp = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}",
@@ -261,22 +297,47 @@ def _optional_gemini_summary(text: str, doc_title: str) -> str | None:
     return None
 
 
-def _extract_quant_targets(text: str) -> dict[str, str]:
-    """Pull crisp quantitative anchors (growth target, OPM %, order book, capex ₹ Cr) from text."""
+def _extract_quant_targets(sentences: list[tuple[int, str]] | list[str]) -> dict[str, str]:
+    """Pull crisp quantitative anchors strictly from verified clean prose sentences inside the PDF."""
     targets: dict[str, str] = {}
     pct_pat = r"(\d{1,3}(?:\.\d+)?(?:\s*(?:\-|to)\s*\d{1,3}(?:\.\d+)?)?\s*%)"
-    cr_pat = r"((?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:cr|crore|lakh|lakhs))"
+    cr_pat = r"((?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh))"
     patterns = [
         ("Order Book", rf"(?:order\s*book|orderbook|unexecuted\s*order[s]?)[a-z\s:~]{{0,30}}{cr_pat}"),
         ("Capex Plan", rf"(?:capex|capital\s*expenditure)[a-z\s:~]{{0,30}}{cr_pat}"),
-        ("Margin Guide", rf"(?:ebitda\s*margin|opm|operating\s*margin)[a-z\s:~]{{0,35}}{pct_pat}"),
-        ("Growth Guide", rf"(?:revenue|sales|top[\s\-]*line|pat|profit)\s*(?:growth|cagr)[a-z\s:~]{{0,30}}{pct_pat}"),
+        (
+            "Margin Guide",
+            rf"(?:(?:ebitda\s*margin|opm|operating\s*margin)[a-z\s:~]{{0,35}}{pct_pat}|{pct_pat}\s*(?:ebitda\s*margin|opm|operating\s*margin))",
+        ),
+        (
+            "Growth Guide",
+            rf"(?:(?:revenue|sales|top[\s\-]*line|pat|profit)\s*(?:growth|cagr)[a-z\s:~]{{0,30}}{pct_pat}|{pct_pat}\s*(?:revenue|sales|top[\s\-]*line|pat|profit)\s*(?:growth|cagr))",
+        ),
     ]
     for label, pat in patterns:
-        m = re.search(pat, text, flags=re.IGNORECASE)
-        if m:
-            targets[label] = re.sub(r"\s+", " ", m.group(1)).strip()
+        for item in sentences:
+            pg, s = item if isinstance(item, tuple) else (0, item)
+            m = re.search(pat, s, flags=re.IGNORECASE)
+            if m:
+                raw_val = next((g for g in m.groups() if g), "")
+                val = re.sub(r"\s+", " ", raw_val).strip()
+                targets[label] = f"{val} (p. {pg})" if pg > 0 else val
+                break
     return targets
+
+
+def _format_cited_clause(q: str, lowercase_start: bool = False) -> str:
+    """Turn 'Sentence text. [p. 3]' into clean prose 'Sentence text (p. 3).' without double periods."""
+    m = re.match(r"^(.*?)\s*\[p\.\s*(\d+)\]$", q.strip())
+    if m:
+        body, pg = m.group(1).rstrip("."), m.group(2)
+        suffix = f" (p. {pg})."
+    else:
+        body = q.strip().rstrip(".")
+        suffix = "."
+    if lowercase_start and body and body[0].isupper() and (len(body) < 2 or body[1].islower()):
+        body = body[0].lower() + body[1:]
+    return body + suffix
 
 
 def _synthesize_chapter(
@@ -287,10 +348,9 @@ def _synthesize_chapter(
 ) -> dict[str, Any]:
     if not points:
         return {"title": title, "narrative": empty_msg, "evidence": []}
-    # Build a crisp flowing summary (1-2 clean synthesized sentences, keeping underlying quotes in evidence)
-    first = points[0].rstrip(".")
-    second = points[1].rstrip(".") if len(points) > 1 else ""
-    narrative = f"{lead_template} {first}." + (f" Additionally, {second[0].lower() + second[1:]}." if second else "")
+    first = _format_cited_clause(points[0], lowercase_start=False)
+    second = _format_cited_clause(points[1], lowercase_start=True) if len(points) > 1 else ""
+    narrative = f"{lead_template} {first}" + (f" Additionally, {second}" if second else "")
     return {"title": title, "narrative": narrative, "evidence": points}
 
 
@@ -309,13 +369,13 @@ def _build_document_storyline(
     if target_bits:
         summary_parts.append("Key quantified anchors flagged: " + " · ".join(target_bits) + ".")
     if guidance:
-        summary_parts.append(f"On outlook, management highlights: {guidance[0].rstrip('.')}.")
+        summary_parts.append(f"On outlook, management highlights: {_format_cited_clause(guidance[0])}")
     elif order_demand:
-        summary_parts.append(f"On demand traction: {order_demand[0].rstrip('.')}.")
+        summary_parts.append(f"On demand traction: {_format_cited_clause(order_demand[0])}")
     if capex:
-        summary_parts.append(f"Capacity roadmap notes: {capex[0].rstrip('.')}.")
+        summary_parts.append(f"Capacity roadmap notes: {_format_cited_clause(capex[0])}")
     if risks:
-        summary_parts.append(f"Primary risk to monitor: {risks[0].rstrip('.')}.")
+        summary_parts.append(f"Primary risk to monitor: {_format_cited_clause(risks[0])}")
 
     chapters = [
         _synthesize_chapter(
@@ -349,61 +409,71 @@ def _build_document_storyline(
 def extract_pdf_highlights(
     pdf_bytes: bytes,
     doc_title: str = "Document",
-    max_pages: int = 40,
+    max_pages: int = 60,
 ) -> dict[str, Any]:
-    """Parse a PDF buffer and return structured highlights for concalls, PPTs, and reports."""
+    """Parse a PDF buffer strictly by page and return grounded, page-cited highlights and storylines."""
     reader = PdfReader(io.BytesIO(pdf_bytes))
     total_pages = len(reader.pages)
 
-    # Smart page sampling for very large reports (e.g. 150-page Annual Reports)
+    # Read up to 60 pages directly; for larger Annual Reports sample intro + high-signal business/MD&A pages
     if total_pages <= max_pages:
         page_indices = list(range(total_pages))
     else:
-        # First 12 pages (highlights/chairman letter) + scan remaining for MD&A/outlook pages
         chosen = list(range(12))
         scan_hits: list[int] = []
+        high_signal_terms = (
+            "management discussion", "outlook", "guidance", "order book", "orderbook",
+            "capex", "expansion", "capacity", "utilization", "utilisation",
+            "key risks", "working capital", "segment", "consolidated financial", "q&a", "question",
+        )
         for idx in range(12, total_pages):
             txt_p = (reader.pages[idx].extract_text() or "").lower()
-            if any(
-                k in txt_p
-                for k in ("management discussion", "outlook", "guidance", "order book", "capex", "key risks", "segment")
-            ):
+            if any(k in txt_p for k in high_signal_terms):
                 scan_hits.append(idx)
             if len(chosen) + len(scan_hits) >= max_pages:
                 break
-        page_indices = chosen + scan_hits
+        page_indices = sorted(set(chosen + scan_hits))
 
-    pages_text: list[str] = []
+    page_sentences: list[tuple[int, str]] = []
+    tagged_blocks: list[str] = []
     for idx in page_indices:
+        pnum = idx + 1
         t = reader.pages[idx].extract_text() or ""
         if t.strip():
-            pages_text.append(t)
+            cleaned_pg = _clean_pdf_text(t)
+            if cleaned_pg.strip():
+                tagged_blocks.append(f"[Page {pnum}]\n{cleaned_pg}")
+            page_sentences.extend(_split_page_sentences(pnum, t))
 
-    full_text = "\n\n".join(pages_text)
+    full_text = "\n\n".join(tagged_blocks)
     if not full_text.strip():
         return {
             "title": doc_title,
             "total_pages": total_pages,
             "pages_read": len(page_indices),
+            "pages_sampled": [],
             "error": "No extractable text found (PDF may be scanned images).",
             "guidance": [],
             "order_demand": [],
             "capex": [],
             "risks": [],
             "key_numbers": [],
+            "key_numbers_story": "",
+            "targets": {},
+            "executive_story": "",
+            "story_chapters": [],
             "tone": "Neutral",
             "ai_summary": None,
             "raw_excerpt": "",
         }
 
-    sentences = _split_sentences(full_text)
     seen: set[str] = set()
-    guidance = _top_sentences(sentences, GUIDANCE_KW, limit=6, seen=seen)
-    order_demand = _top_sentences(sentences, ORDER_DEMAND_KW, limit=6, seen=seen)
-    capex = _top_sentences(sentences, CAPEX_KW, limit=5, seen=seen)
-    risks = _top_sentences(sentences, RISK_KW, limit=5, seen=seen)
-    key_numbers, key_numbers_story = _extract_financial_figure_stories(sentences, limit=8)
-    targets = _extract_quant_targets(full_text)
+    guidance = _top_sentences(page_sentences, GUIDANCE_KW, limit=6, seen=seen)
+    order_demand = _top_sentences(page_sentences, ORDER_DEMAND_KW, limit=6, seen=seen)
+    capex = _top_sentences(page_sentences, CAPEX_KW, limit=5, seen=seen)
+    risks = _top_sentences(page_sentences, RISK_KW, limit=5, seen=seen)
+    key_numbers, key_numbers_story = _extract_financial_figure_stories(page_sentences, limit=8)
+    targets = _extract_quant_targets(page_sentences)
 
     low_all = full_text.lower()
     pos_hits = sum(low_all.count(w) for w in POSITIVE_TONE_KW)
@@ -430,6 +500,7 @@ def extract_pdf_highlights(
         "title": doc_title,
         "total_pages": total_pages,
         "pages_read": len(page_indices),
+        "pages_sampled": [i + 1 for i in page_indices],
         "error": "",
         "guidance": guidance,
         "order_demand": order_demand,
@@ -442,7 +513,7 @@ def extract_pdf_highlights(
         "story_chapters": story_chapters,
         "tone": tone,
         "ai_summary": ai_summary,
-        "raw_excerpt": full_text[:12000],
+        "raw_excerpt": full_text[:18000],
     }
 
 
@@ -453,7 +524,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v3::{url.strip()}"
+    cache_key = f"pdf_story_v4::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:

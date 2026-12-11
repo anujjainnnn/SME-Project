@@ -118,7 +118,10 @@ def render_autonomous_doc_reader(
             + len(res.get("capex", []))
             + len(res.get("risks", [])),
         )
-        st.caption(f"Tone breakdown: **{res.get('tone', '—')}**")
+        st.caption(
+            f"Tone breakdown: **{res.get('tone', '—')}** · "
+            f"Grounded strictly in PDF text (`{res.get('pages_read', 0)}/{res.get('total_pages', 0)}` pages with `[p. X]` citations)"
+        )
 
         targets = res.get("targets", {})
         if targets:
@@ -171,7 +174,8 @@ def render_autonomous_doc_reader(
                 for kn in res["key_numbers"]:
                     if isinstance(kn, dict):
                         badge = f" `{kn['badges']}`" if kn.get("badges") else ""
-                        st.markdown(f"**{kn.get('topic', 'Highlight')}**{badge} — {kn.get('story', '')}")
+                        pg_tag = f" `[{kn['page']}]`" if kn.get("page") else ""
+                        st.markdown(f"**{kn.get('topic', 'Highlight')}**{badge}{pg_tag} — {kn.get('story', '')}")
                     else:
                         st.write(f"• {kn}")
 
