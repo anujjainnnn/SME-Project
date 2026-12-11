@@ -118,45 +118,59 @@ def render_autonomous_doc_reader(
             + len(res.get("capex", []))
             + len(res.get("risks", [])),
         )
-        st.caption(f"Tone detail: **{res.get('tone', '—')}**")
+        st.caption(f"Tone breakdown: **{res.get('tone', '—')}**")
 
-        if res.get("ai_summary"):
-            st.info(res["ai_summary"])
+        targets = res.get("targets", {})
+        if targets:
+            t_cols = st.columns(len(targets))
+            for idx, (lbl, val) in enumerate(targets.items()):
+                t_cols[idx].metric(lbl, val)
 
-        h1, h2 = st.columns(2)
-        with h1:
-            st.markdown("**Guidance & Margin Outlook**")
-            for s in res.get("guidance", []):
-                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
-            if not res.get("guidance"):
-                st.caption("No explicit guidance statements detected.")
+        # Executive Storyline Brief (either Gemini synthesis or cohesive multi-pillar synthesis)
+        exec_story = res.get("ai_summary") or res.get("executive_story")
+        if exec_story:
+            with st.container(border=True):
+                st.markdown('<div class="suite-eyebrow" style="margin-bottom:0.2rem;">CONCALL &amp; REPORT STORYLINE BRIEF</div>', unsafe_allow_html=True)
+                st.markdown(exec_story)
 
-            st.markdown("**Capex & Capacity Expansion**")
-            for s in res.get("capex", []):
-                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
-            if not res.get("capex"):
-                st.caption("No major capex statements detected.")
-
-        with h2:
-            st.markdown("**Order Book, Demand & Clients**")
-            for s in res.get("order_demand", []):
-                st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
-            if not res.get("order_demand"):
-                st.caption("No order-book/demand statements detected.")
-
-            st.markdown("**Risks, Working Capital & Caution Cues**")
-            for s in res.get("risks", []):
-                st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
-            if not res.get("risks"):
-                st.caption("No major risk/caution cues detected.")
+        chapters = res.get("story_chapters") or []
+        if chapters:
+            c_left, c_right = st.columns(2)
+            for idx, ch in enumerate(chapters):
+                col_w = c_left if idx % 2 == 0 else c_right
+                with col_w, st.container(border=True):
+                    st.markdown(f"**{ch.get('title', '')}**")
+                    st.write(ch.get("narrative", "—"))
+                    ev = ch.get("evidence", [])
+                    if ev:
+                        with st.expander(f"Source quotes ({len(ev)})"):
+                            for q_line in ev:
+                                st.markdown(f"- {q_line}")
+        else:
+            # Backward compatibility if an older cached PDF highlight object is loaded
+            h1, h2 = st.columns(2)
+            with h1:
+                st.markdown("**Guidance & Margin Outlook**")
+                for s in res.get("guidance", []):
+                    st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+                st.markdown("**Capex & Capacity Expansion**")
+                for s in res.get("capex", []):
+                    st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+            with h2:
+                st.markdown("**Order Book, Demand & Clients**")
+                for s in res.get("order_demand", []):
+                    st.markdown(f'<div class="flag-green">{s}</div>', unsafe_allow_html=True)
+                st.markdown("**Risks, Working Capital & Caution Cues**")
+                for s in res.get("risks", []):
+                    st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
 
         if res.get("key_numbers"):
-            with st.expander("Key Financial Figures Mentioned (₹ Cr / Lakhs)"):
+            with st.expander(f"Key Financial Figures Mentioned ({len(res['key_numbers'])})"):
                 for kn in res["key_numbers"]:
-                    st.write(f"- {kn}")
+                    st.write(f"• {kn}")
 
         kw = st.text_input(
-            "Search inside extracted text",
+            "Search inside cleaned transcript / report text",
             placeholder="Type any keyword e.g. export, defence, margin, railway...",
             key=f"{key_prefix}_kw_{symbol}",
         ).strip().lower()

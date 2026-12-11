@@ -22,6 +22,7 @@ from sme_scanner.research_suite import (
 )
 from sme_scanner.scorer import WatchlistStore, resolve_display_symbol, scan_single_company
 from sme_scanner.screener_client import ScreenerClient
+from sme_scanner.storyline import build_financial_storyline
 from views.company_dossier import render_screener_dossier, show_clean_chart
 from views.doc_reader_ui import render_autonomous_doc_reader
 from views.fixed_table import render_fixed_clickable_table
@@ -130,15 +131,10 @@ def render() -> None:
                 default_fin = existing.get("financial_deep_dive", "")
                 if live_tuple and not default_fin:
                     b, stress = live_tuple
-                    f = b.fundamental
-                    t = b.technical
-                    stress_lbl = stress["verdict"] if stress else "—"
-                    cfo_str = stress["cfo_3y_ratio"] if stress else (f.cfo_to_pat_3y or f.cfo_to_pat_latest)
+                    fin_story = build_financial_storyline(b, stress=stress)
                     default_fin = (
-                        f"MCap: ₹{f.market_cap_cr} Cr | ROCE: {f.roce_pct}% | ROE: {f.roe_pct}% | "
-                        f"D/E: {f.debt_to_equity}x | 3Y CFO/PAT: {cfo_str}x | Stress: {stress_lbl} | "
-                        f"vs 20 DEMA: {t.pct_above_dema20}% | RSI: {t.rsi_14}"
-                    )
+                        f"{fin_story['growth_story']} {fin_story['margin_story']} {fin_story['cash_story']}"
+                    ).replace("**", "")
 
                 with st.form("idea_form"):
                     f_sym = st.text_input("Ticker Symbol", value=sym_in or existing.get("symbol", "")).strip().upper()
@@ -219,7 +215,11 @@ def render() -> None:
         c1, c2 = st.columns([1.2, 1.8])
         with c1:
             st.subheader("Save to Concall Log")
-            prefill_guid = "\n".join(f"- {x}" for x in extracted.get("guidance", [])[:3]) if (extracted and not extracted.get("error")) else ""
+            prefill_guid = (
+                extracted.get("executive_story", "").replace("**", "")
+                if (extracted and not extracted.get("error") and extracted.get("executive_story"))
+                else ("\n".join(f"- {x}" for x in extracted.get("guidance", [])[:3]) if (extracted and not extracted.get("error")) else "")
+            )
             prefill_risk = "\n".join(f"- {x}" for x in extracted.get("risks", [])[:2]) if (extracted and not extracted.get("error")) else ""
             with st.form("concall_form"):
                 cc_sym = st.text_input("Symbol", value=doc_sym).strip().upper()

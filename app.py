@@ -16,6 +16,7 @@ from sme_scanner import (
     research_suite,
     scorer,
     screener_client,
+    storyline,
     technical,
 )
 from views import (
@@ -34,6 +35,7 @@ _WATCHED_MODULES = [
     fundamental,
     screener_client,
     scorer,
+    storyline,
     canslim_intraday,
     research_pipeline,
     research_suite,

@@ -18,6 +18,11 @@ from sme_scanner.research_pipeline import (
 )
 from sme_scanner.scorer import build_scan_dataframe, resolve_display_symbol, scan_single_company
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
+from sme_scanner.storyline import (
+    build_financial_storyline,
+    build_peer_storyline,
+    build_stage6_memo_story,
+)
 from views.company_dossier import show_clean_chart
 from views.doc_reader_ui import render_autonomous_doc_reader
 from views.fixed_table import render_fixed_clickable_table
@@ -260,6 +265,14 @@ def render() -> None:
             short_df = build_scan_dataframe(list(st.session_state["rp_bundles"].values()))
 
         if not short_df.empty:
+            med_roce = short_df["ROCE %"].dropna().median() if short_df["ROCE %"].notna().any() else None
+            med_pat = short_df["PAT Gr %"].dropna().median() if short_df["PAT Gr %"].notna().any() else None
+            st.info(
+                f"**Stage 1 Shortlist Storyline:** **{len(short_df)} SMEs** cleared your growth & trend screen"
+                + (f" with **{med_roce:.1f}% median ROCE**" if med_roce is not None else "")
+                + (f" and **{med_pat:+.1f}% median PAT growth**." if med_pat is not None else ".")
+                + " Click any company name below to promote it into Stage 2 Stress-Testing."
+            )
             st.caption("Click any company name to promote it into **Stage 2 (Stress-Testing)**.")
             s1_cols = [
                 {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
@@ -386,6 +399,17 @@ def render() -> None:
         else:
             st.markdown('<div class="flag-green">Balance sheet, working capital, and cash conversion passed stress testing.</div>', unsafe_allow_html=True)
 
+        fin_story = build_financial_storyline(bundle, stress=stress)
+        with st.container(border=True):
+            st.markdown('<div class="suite-eyebrow" style="margin-bottom:0.2rem;">STRESS-TEST &amp; FINANCIAL STORYLINE</div>', unsafe_allow_html=True)
+            s_c1, s_c2, s_c3 = st.columns(3)
+            with s_c1:
+                st.markdown(f"**Growth Arc**\n\n{fin_story['growth_story']}")
+            with s_c2:
+                st.markdown(f"**Margin & Leverage**\n\n{fin_story['margin_story']}")
+            with s_c3:
+                st.markdown(f"**Cash & Working Capital**\n\n{fin_story['cash_story']}")
+
         cyc_df: pd.DataFrame = stress["cycle_df"]
         if not cyc_df.empty:
             ch1, ch2 = st.columns(2)
@@ -456,6 +480,7 @@ def render() -> None:
             i2.metric("Industry MCap", f"₹{peers_df['MCap (₹ Cr)'].dropna().sum():,.0f} Cr")
             i3.metric("Median ROCE", f"{peers_df['ROCE %'].dropna().median():.1f}%" if peers_df["ROCE %"].notna().any() else "—")
             i4.metric("Median Qtr Sales Gr", f"{peers_df['Qtr Sales YoY %'].dropna().median():.1f}%" if peers_df["Qtr Sales YoY %"].notna().any() else "—")
+            st.info(build_peer_storyline(bundle, peers_df))
 
         drivers = ["Capex / Infrastructure Cycle", "Policy / PLI / Defence / Railway", "Import Substitution", "Export / China+1", "Domestic Consumption", "Tech / Niche B2B"]
         exposures = ["Core Revenue Exposed (>60%)", "Partial Exposure (25-60%)", "Thematic / Adjacent Only (<25%)"]
@@ -476,6 +501,7 @@ def render() -> None:
     elif active_stage == 5:
         peers_df = pd.DataFrame(ctx.get("peers", []))
         if not peers_df.empty:
+            st.info(build_peer_storyline(bundle, peers_df))
             peers_df["Is Target"] = peers_df["Symbol"].eq(bundle.symbol)
             peers_df["Ticker"] = peers_df["Symbol"].map(resolve_display_symbol)
             peer_cols = [
@@ -583,14 +609,25 @@ def render() -> None:
             )
             verdict_str = "WATCH FLAG"
 
+        memo_story = build_stage6_memo_story(
+            bundle=bundle,
+            stress=stress,
+            memo=memo,
+            verdict_str=verdict_str,
+            cmp_val=cmp_val,
+            triangulated_fair=triangulated_fair,
+            downside_price=downside_price,
+            mos_pct=mos_pct,
+        )
+        with st.container(border=True):
+            st.markdown(memo_story)
+
         memo_md = (
-            f"# {bundle.name} ({bundle.symbol}) — Six-Stage Note ({verdict_str})\n"
+            f"# {bundle.name} ({resolve_display_symbol(bundle.symbol)}) — Six-Stage Note ({verdict_str})\n"
             f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {BASE_URL}{bundle.url_path}\n\n"
-            f"- ROCE: {f.roce_pct}% | ROE: {f.roe_pct}% | D/E: {f.debt_to_equity}x | 3Y CFO/PAT: {stress['cfo_3y_ratio']}x\n"
-            f"- Guidance/Delivery: {memo.get('prior_guidance_vs_delivery', '—')}\n"
-            f"- Checkpoints: {memo.get('next_2q_checkpoints', '—')}\n"
-            f"- Industry: {memo.get('demand_driver', '—')} ({memo.get('exposure_test', '—')})\n"
-            f"- Moat: {memo.get('moat_answer', '—')}\n"
+            f"{memo_story}\n\n"
+            f"---\n"
+            f"- Industry Notes: {memo.get('industry_notes', '—')}\n"
             f"- CMP: ₹{cmp_val} | Triangulated Fair Value: ₹{triangulated_fair} | Downside: ₹{downside_price} | MoS: {mos_pct}%\n"
         )
         st.download_button(

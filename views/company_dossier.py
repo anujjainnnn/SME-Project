@@ -15,6 +15,7 @@ from sme_scanner.models import CompanyFullData
 from sme_scanner.research_pipeline import fetch_research_context
 from sme_scanner.scorer import WatchlistStore, resolve_display_symbol
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
+from sme_scanner.storyline import build_financial_storyline
 from sme_scanner.technical import compute_technical_dataframe
 
 
@@ -376,6 +377,19 @@ def render_screener_dossier(
                     for k, v in vals.items():
                         st.write(f"{k}: **{f'{v}%' if v is not None else '—'}**")
 
+        # Cohesive Financial Storyline Summary (turns Screener figures into an instant narrative)
+        fin_story = build_financial_storyline(bundle)
+        with st.container(border=True):
+            st.markdown('<div class="suite-eyebrow" style="margin-bottom:0.25rem;">FINANCIAL STORYLINE</div>', unsafe_allow_html=True)
+            st.markdown(fin_story["headline"])
+            sc1, sc2, sc3 = st.columns(3)
+            with sc1:
+                st.markdown(f"**Growth Story**\n\n{fin_story['growth_story']}")
+            with sc2:
+                st.markdown(f"**Margins & Returns**\n\n{fin_story['margin_story']}")
+            with sc3:
+                st.markdown(f"**Cash & Balance Sheet**\n\n{fin_story['cash_story']}")
+
         # Chart + Pros/Cons + Financials + Peers + Concalls Tabs
         d_tabs = st.tabs(
             [
@@ -417,22 +431,28 @@ def render_screener_dossier(
                     st.markdown('<div class="flag-green">Zero SME Red Flags detected.</div>', unsafe_allow_html=True)
 
         with d_tabs[2]:
+            st.info(fin_story["quarters_story"])
             _render_expandable_table(client, bundle, "quarters", bundle.raw_tables.get("quarters", {}), key_prefix)
 
         with d_tabs[3]:
+            st.info(fin_story["pl_story"])
             render_financial_charts(bundle, key_prefix=key_prefix)
             _render_expandable_table(client, bundle, "profit-loss", bundle.raw_tables.get("profit-loss", {}), key_prefix)
 
         with d_tabs[4]:
+            st.info(fin_story["bs_story"])
             _render_expandable_table(client, bundle, "balance-sheet", bundle.raw_tables.get("balance-sheet", {}), key_prefix)
 
         with d_tabs[5]:
+            st.info(fin_story["cf_story"])
             _render_expandable_table(client, bundle, "cash-flow", bundle.raw_tables.get("cash-flow", {}), key_prefix)
 
         with d_tabs[6]:
+            st.info(fin_story["ratios_story"])
             _render_expandable_table(client, bundle, "ratios", bundle.raw_tables.get("ratios", {}), key_prefix)
 
         with d_tabs[7]:
+            st.info(fin_story["shareholding_story"])
             _render_expandable_table(client, bundle, "shareholding", bundle.raw_tables.get("shareholding", {}), key_prefix, is_shareholding=True)
 
         with d_tabs[8]:
