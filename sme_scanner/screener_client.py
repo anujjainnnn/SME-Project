@@ -429,84 +429,188 @@ class ScreenerClient:
         }
 
     def parse_uploaded_file(self, file_obj: Any) -> list[UniverseStock]:
-        """Parse an uploaded CSV or Excel (.xlsx/.xls) file into UniverseStock records."""
+        """Parse Excel, CSV, or TradingView .txt files; auto-resolve TradingView tickers & company names."""
         filename = str(getattr(file_obj, "name", "") or "").lower()
-        if filename.endswith((".xlsx", ".xls")):
-            df = pd.read_excel(file_obj)
-        else:
-            df = pd.read_csv(file_obj)
+        raw_bytes: bytes | None = None
+        if hasattr(file_obj, "read"):
+            raw_bytes = file_obj.read()
+            if hasattr(file_obj, "seek"):
+                try:
+                    file_obj.seek(0)
+                except Exception:
+                    pass
 
-        cols_lower = {str(c).lower().strip(): c for c in df.columns}
-        name_col = cols_lower.get("name") or cols_lower.get("company")
-        sym_col = cols_lower.get("symbol") or cols_lower.get("ticker")
-        nse_col = cols_lower.get("nse code") or cols_lower.get("nse")
-        bse_col = cols_lower.get("bse code") or cols_lower.get("bse")
+        import io as _io
+
+        def _clean_cell(val: Any) -> str:
+            if val is None or (isinstance(val, float) and pd.isna(val)):
+                return ""
+            s = str(val).strip()
+            if s.lower() in {"", "nan", "none", "nat"}:
+                return ""
+            if s.endswith(".0") and s[:-2].isdigit():
+                s = s[:-2]
+            return s
+
+        # Build SME universe + reverse BSE lookup maps first so any TradingView ticker resolves cleanly
+        try:
+            sme_ref = self.fetch_universe("Both (NSE Emerge + BSE SME)")
+        except Exception:
+            sme_ref = []
+        by_sym: dict[str, UniverseStock] = {s.symbol.upper(): s for s in sme_ref}
+        by_name: dict[str, UniverseStock] = {}
+        for s in sme_ref:
+            norm_nm = re.sub(r"\b(?:limited|ltd\.?|india|pvt\.?)\b", "", s.name.lower())
+            norm_nm = re.sub(r"[^a-z0-9]+", "", norm_nm)
+            if norm_nm:
+                by_name[norm_nm] = s
+
+        bse_fwd = _load_bundled_bse_map()
+        bse_rev: dict[str, str] = {}
+        for code, tckr in bse_fwd.items():
+            # Prefer codes present in our active SME universe if multiple scrip codes share a ticker
+            if tckr not in bse_rev or code in by_sym:
+                bse_rev[tckr] = code
+
+        raw_rows: list[tuple[str, str, dict[str, Any]]] = []
+        if filename.endswith(".txt"):
+            txt = (raw_bytes or b"").decode("utf-8", errors="ignore")
+            for tok in re.split(r"[,\r\n;]+", txt):
+                t = tok.strip()
+                if t and not t.lower().startswith(("ticker", "symbol", "tradingview")):
+                    raw_rows.append(("", t, {}))
+        else:
+            buf = _io.BytesIO(raw_bytes) if raw_bytes is not None else file_obj
+            if filename.endswith((".xlsx", ".xls")):
+                df = pd.read_excel(buf)
+            else:
+                # Detect single-line comma-separated TradingView watchlist saved as .csv
+                txt_preview = (raw_bytes or b"").decode("utf-8", errors="ignore") if raw_bytes is not None else ""
+                lines_nonempty = [ln.strip() for ln in txt_preview.splitlines() if ln.strip()]
+                if len(lines_nonempty) == 1 and ("NSE:" in lines_nonempty[0].upper() or "BSE:" in lines_nonempty[0].upper()):
+                    df = pd.DataFrame({"Ticker": [x.strip() for x in lines_nonempty[0].split(",") if x.strip()]})
+                else:
+                    df = pd.read_csv(buf)
+
+            # Handle headerless 1-column spreadsheets where row 0 is already a ticker like NSE:AIMTRON
+            if len(df.columns) == 1:
+                col0 = str(df.columns[0]).strip()
+                col0_u = col0.upper()
+                known_hdrs = {"TICKER", "SYMBOL", "TRADINGVIEW", "TRADINGVIEW SYMBOL", "NSE CODE", "BSE CODE", "NSE", "BSE", "NAME", "COMPANY"}
+                if col0_u not in known_hdrs and (
+                    ":" in col0_u or col0_u.isdigit() or col0_u in by_sym or col0_u in bse_rev
+                ):
+                    df = pd.DataFrame({"Ticker": [col0] + [_clean_cell(v) for v in df.iloc[:, 0].tolist()]})
+
+            cols_lower = {str(c).lower().strip(): c for c in df.columns}
+            name_col = cols_lower.get("name") or cols_lower.get("company") or cols_lower.get("company name")
+            sym_col = (
+                cols_lower.get("ticker")
+                or cols_lower.get("symbol")
+                or cols_lower.get("tradingview")
+                or cols_lower.get("tradingview symbol")
+                or cols_lower.get("tv ticker")
+                or cols_lower.get("ticker / symbol")
+            )
+            nse_col = cols_lower.get("nse code") or cols_lower.get("nse")
+            bse_col = cols_lower.get("bse code") or cols_lower.get("bse")
+            if not any([name_col, sym_col, nse_col, bse_col]) and len(df.columns) >= 1:
+                sym_col = df.columns[0]
+
+            for _, row in df.iterrows():
+                name_val = _clean_cell(row[name_col]) if name_col else ""
+                tok_val = (
+                    _clean_cell(row[nse_col]) if nse_col and _clean_cell(row[nse_col]) else ""
+                ) or (
+                    _clean_cell(row[bse_col]) if bse_col and _clean_cell(row[bse_col]) else ""
+                ) or (
+                    _clean_cell(row[sym_col]) if sym_col else ""
+                )
+                extra = {
+                    "cmp": parse_number(row.get(cols_lower.get("current price", ""), None)),
+                    "pe": parse_number(row.get(cols_lower.get("price to earning", ""), None)),
+                    "mcap": parse_number(row.get(cols_lower.get("market capitalization", ""), None)),
+                    "roce": parse_number(row.get(cols_lower.get("return on capital employed", ""), None)),
+                }
+                if tok_val or name_val:
+                    raw_rows.append((name_val, tok_val, extra))
 
         items: list[UniverseStock] = []
-        for _, row in df.iterrows():
-            name = str(row[name_col]).strip() if name_col and pd.notna(row[name_col]) else ""
-            generic_sym = (
-                str(row[sym_col]).strip().upper()
-                if sym_col and pd.notna(row[sym_col]) and str(row[sym_col]).strip() not in {"", "nan", "None"}
-                else ""
-            )
-            nse_code = (
-                str(row[nse_col]).strip().upper()
-                if nse_col and pd.notna(row[nse_col]) and str(row[nse_col]).strip() not in {"", "nan", "None"}
-                else ""
-            )
-            bse_code = ""
-            if bse_col and pd.notna(row[bse_col]):
-                raw_bse = str(row[bse_col]).strip()
-                if raw_bse.endswith(".0"):
-                    raw_bse = raw_bse[:-2]
-                if raw_bse not in {"", "nan", "None"}:
-                    bse_code = raw_bse
+        seen_syms: set[str] = set()
+        for name, raw_tok, extra in raw_rows:
+            tok = raw_tok.upper().strip()
+            exch_hint = ""
+            if ":" in tok:
+                exch_part, code_part = tok.split(":", 1)
+                exch_hint = exch_part.strip().upper()
+                tok = code_part.strip().upper()
+            if tok.endswith(".0") and tok[:-2].isdigit():
+                tok = tok[:-2]
 
-            symbol = nse_code or bse_code or generic_sym
-            if not symbol:
+            # Match by exact SME symbol, reverse BSE TradingView ticker (e.g. VANS -> 544971), or Company Name
+            ref: UniverseStock | None = None
+            resolved_sym = tok
+            if tok and tok in by_sym:
+                ref = by_sym[tok]
+                resolved_sym = ref.symbol
+            elif tok and tok in bse_rev and (exch_hint == "BSE" or tok not in by_sym):
+                mapped_code = bse_rev[tok]
+                if mapped_code in by_sym or exch_hint == "BSE":
+                    resolved_sym = mapped_code
+                    ref = by_sym.get(mapped_code)
+            elif not tok and name:
+                n_clean = re.sub(r"\b(?:limited|ltd\.?|india|pvt\.?)\b", "", name.lower())
+                n_clean = re.sub(r"[^a-z0-9]+", "", n_clean)
+                ref = by_name.get(n_clean)
+                if ref:
+                    resolved_sym = ref.symbol
+
+            if not resolved_sym:
                 continue
-            url_path = f"/company/{symbol}/"
-            items.append(
-                UniverseStock(
-                    screener_id="",
-                    symbol=symbol,
-                    name=name or symbol,
-                    url_path=url_path,
-                    exchange_board="Mainboard",
-                    cmp=parse_number(row.get(cols_lower.get("current price", ""), None)),
-                    pe=parse_number(row.get(cols_lower.get("price to earning", ""), None)),
-                    market_cap_cr=parse_number(
-                        row.get(cols_lower.get("market capitalization", ""), None)
-                    ),
-                    roce_pct=parse_number(
-                        row.get(cols_lower.get("return on capital employed", ""), None)
-                    ),
-                )
-            )
+            if resolved_sym in seen_syms:
+                continue
+            seen_syms.add(resolved_sym)
 
-        # Enrich immediately from cached/live Screener SME index if symbols match
-        if items:
-            try:
-                sme_ref = self.fetch_universe("Both (NSE Emerge + BSE SME)")
-                by_sym = {s.symbol.upper(): s for s in sme_ref}
-                for item in items:
-                    ref = by_sym.get(item.symbol.upper())
-                    if ref:
-                        item.screener_id = item.screener_id or ref.screener_id
-                        item.url_path = ref.url_path
-                        item.exchange_board = ref.exchange_board
-                        item.cmp = item.cmp if item.cmp is not None else ref.cmp
-                        item.pe = item.pe if item.pe is not None else ref.pe
-                        item.market_cap_cr = item.market_cap_cr if item.market_cap_cr is not None else ref.market_cap_cr
-                        item.roce_pct = item.roce_pct if item.roce_pct is not None else ref.roce_pct
-                        item.sales_qtr_cr = item.sales_qtr_cr if item.sales_qtr_cr is not None else ref.sales_qtr_cr
-                        item.qtr_sales_var_pct = item.qtr_sales_var_pct if item.qtr_sales_var_pct is not None else ref.qtr_sales_var_pct
-                        item.np_qtr_cr = item.np_qtr_cr if item.np_qtr_cr is not None else ref.np_qtr_cr
-                        item.qtr_profit_var_pct = item.qtr_profit_var_pct if item.qtr_profit_var_pct is not None else ref.qtr_profit_var_pct
-                        item.div_yield_pct = item.div_yield_pct if item.div_yield_pct is not None else ref.div_yield_pct
-            except Exception:
-                pass
+            board = "BSE-SME" if exch_hint == "BSE" else ("NSE" if exch_hint == "NSE" else "Mainboard")
+            url_path = f"/company/{resolved_sym}/"
+            item = UniverseStock(
+                screener_id="",
+                symbol=resolved_sym,
+                name=name or (ref.name if ref else tok or resolved_sym),
+                url_path=ref.url_path if ref else url_path,
+                exchange_board=ref.exchange_board if ref else board,
+                cmp=extra.get("cmp"),
+                pe=extra.get("pe"),
+                market_cap_cr=extra.get("mcap"),
+                roce_pct=extra.get("roce"),
+            )
+            if ref:
+                item.screener_id = ref.screener_id
+                item.name = name or ref.name
+                item.cmp = item.cmp if item.cmp is not None else ref.cmp
+                item.pe = item.pe if item.pe is not None else ref.pe
+                item.market_cap_cr = item.market_cap_cr if item.market_cap_cr is not None else ref.market_cap_cr
+                item.roce_pct = item.roce_pct if item.roce_pct is not None else ref.roce_pct
+                item.sales_qtr_cr = ref.sales_qtr_cr
+                item.qtr_sales_var_pct = ref.qtr_sales_var_pct
+                item.np_qtr_cr = ref.np_qtr_cr
+                item.qtr_profit_var_pct = ref.qtr_profit_var_pct
+                item.div_yield_pct = ref.div_yield_pct
+            elif not name or item.name == item.symbol:
+                # Lightweight Screener name/URL resolution for non-SME / mainboard tickers (e.g. NSE:RELIANCE, NSE:KSHINTL)
+                try:
+                    hits = self.search_companies(tok or resolved_sym)
+                    if hits:
+                        best = hits[0]
+                        item.screener_id = str(best.get("id") or "")
+                        if best.get("name"):
+                            item.name = str(best["name"]).strip()
+                        if best.get("url"):
+                            item.url_path = str(best["url"]).strip()
+                except Exception:
+                    pass
+            items.append(item)
+
         return items
 
     def parse_uploaded_csv(self, file_obj: Any) -> list[UniverseStock]:

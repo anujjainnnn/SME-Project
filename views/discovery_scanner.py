@@ -394,20 +394,19 @@ def _to_excel_bytes(df: pd.DataFrame) -> bytes:
 
 
 def _template_excel_bytes() -> bytes:
-    """Create a ready-to-fill Excel (.xlsx) stock upload template."""
+    """Create a simple Watchlist Excel template supporting TradingView tickers (Name is optional/auto-resolved)."""
     sample_df = pd.DataFrame(
         [
-            {"Name": "Aimtron Electronics Ltd", "NSE Code": "AIMTRON", "BSE Code": "", "Notes": "Example NSE SME"},
-            {"Name": "E to E Transportation", "NSE Code": "E2ERAIL", "BSE Code": "", "Notes": "Example NSE SME"},
-            {"Name": "Adon Agro Commodities", "NSE Code": "", "BSE Code": "544469", "Notes": "Example BSE SME"},
+            {"Ticker": "NSE:AIMTRON", "Name (Optional)": ""},
+            {"Ticker": "BSE:VANS", "Name (Optional)": ""},
+            {"Ticker": "OPTIVALUE", "Name (Optional)": ""},
+            {"Ticker": "544919", "Name (Optional)": ""},
         ]
     )
     guide_df = pd.DataFrame(
         [
-            {"Field": "Name", "Description": "Company display name (optional; Screener name is fetched on audit)."},
-            {"Field": "NSE Code", "Description": "NSE SME ticker symbol (e.g. AIMTRON). Leave blank if BSE-only."},
-            {"Field": "BSE Code", "Description": "6-digit BSE scrip code (e.g. 544469) for BSE SME stocks."},
-            {"Field": "Notes", "Description": "Optional personal notes (ignored during Screener lookup)."},
+            {"Field": "Ticker", "Description": "Paste TradingView tickers (e.g. NSE:AIMTRON, BSE:VANS), plain symbols (OPTIVALUE), or BSE codes (544919)."},
+            {"Field": "Name (Optional)", "Description": "Leave blank! Company name, board, and Screener financials are resolved automatically from Ticker."},
         ]
     )
     buf = io.BytesIO()
@@ -1103,10 +1102,11 @@ def render() -> None:
                 width="stretch",
             )
             wl_upload = wu2.file_uploader(
-                "Upload Excel / CSV to add stocks to Watchlist",
-                type=["xlsx", "xls", "csv"],
+                "Upload Excel / CSV / TradingView (.txt) — Ticker only works!",
+                type=["xlsx", "xls", "csv", "txt"],
                 key="wl_file_uploader",
                 label_visibility="collapsed",
+                help="Just put TradingView tickers like NSE:AIMTRON or BSE:VANS (no Company Name column needed).",
             )
             with wu3:
                 add_wl_btn = st.button(
