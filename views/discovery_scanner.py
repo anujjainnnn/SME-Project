@@ -451,6 +451,103 @@ def _prefilter_universe(
     return filtered
 
 
+def _normalize_and_dedupe_watchlist(
+    watchlist_store: WatchlistStore,
+    sme_ref: list[UniverseStock],
+    bse_id_map: dict[str, str],
+) -> list[dict[str, Any]]:
+    """Migrate legacy prefixed symbols (e.g. NSE:ABSMARINE, BSE:BAIKAKAJI), deduplicate, and sync SME boards."""
+    items = watchlist_store.load()
+    if not items:
+        return []
+
+    uni_by_sym = {u.symbol.upper(): u for u in sme_ref if u.symbol}
+    bse_rev: dict[str, str] = {}
+    for code, tckr in bse_id_map.items():
+        code_s = str(code).strip()
+        tckr_u = str(tckr).strip().upper()
+        if tckr_u and (tckr_u not in bse_rev or code_s in uni_by_sym):
+            bse_rev[tckr_u] = code_s
+
+    cleaned_by_sym: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    changed = False
+
+    for entry in items:
+        raw_sym = str(entry.get("symbol", "")).strip().upper()
+        if not raw_sym:
+            changed = True
+            continue
+        exch_hint = ""
+        tok = raw_sym
+        if ":" in raw_sym:
+            exch_part, code_part = raw_sym.split(":", 1)
+            exch_hint = exch_part.strip().upper()
+            tok = code_part.strip().upper()
+        if tok.endswith(".0") and tok[:-2].isdigit():
+            tok = tok[:-2]
+
+        canon_sym = tok
+        if tok in uni_by_sym:
+            canon_sym = uni_by_sym[tok].symbol
+        elif tok in bse_rev and (exch_hint == "BSE" or bse_rev[tok] in uni_by_sym):
+            canon_sym = bse_rev[tok]
+
+        ref = uni_by_sym.get(canon_sym)
+        raw_name = str(entry.get("name") or "").strip()
+        raw_board = str(entry.get("board") or "").strip()
+        raw_url = str(entry.get("url_path") or "").strip()
+        note = str(entry.get("note") or "")
+
+        if ref is not None:
+            is_placeholder_name = (not raw_name) or raw_name.upper() in {raw_sym, tok, canon_sym} or ":" in raw_name
+            new_name = ref.name if is_placeholder_name else raw_name
+            new_board = ref.exchange_board
+            new_url = ref.url_path
+        else:
+            new_name = canon_sym if (not raw_name or raw_name.upper() == raw_sym or ":" in raw_name) else raw_name
+            new_board = raw_board or "Mainboard"
+            new_url = raw_url if (raw_url and ":" not in raw_url) else f"/company/{canon_sym}/"
+
+        if (
+            canon_sym != str(entry.get("symbol") or "").strip().upper()
+            or new_name != raw_name
+            or new_board != raw_board
+            or new_url != raw_url
+        ):
+            changed = True
+
+        norm_entry = {
+            **entry,
+            "symbol": canon_sym,
+            "name": new_name,
+            "url_path": new_url,
+            "board": new_board,
+            "note": note,
+        }
+
+        if canon_sym in cleaned_by_sym:
+            changed = True
+            prev = cleaned_by_sym[canon_sym]
+            # Merge note & prefer cleaner company name / SME board
+            if note and not prev.get("note"):
+                prev["note"] = note
+            elif note and prev.get("note") and note != prev["note"] and note not in prev["note"]:
+                prev["note"] = f"{prev['note']} | {note}"
+            if ref is not None:
+                prev["name"] = ref.name
+                prev["board"] = ref.exchange_board
+                prev["url_path"] = ref.url_path
+        else:
+            cleaned_by_sym[canon_sym] = norm_entry
+            order.append(canon_sym)
+
+    result = [cleaned_by_sym[s] for s in order]
+    if changed:
+        watchlist_store.save(result)
+    return result
+
+
 def render() -> None:
     _init_state()
     client = _get_client()
@@ -1211,12 +1308,16 @@ def render() -> None:
                     st.success(f"Added {added_cnt} stocks to your Watchlist (no deep audit triggered).")
                     st.rerun()
 
-        wl_items = watchlist_store.load()
+        try:
+            full_sme_ref = client.fetch_universe("Both (NSE Emerge + BSE SME)")
+        except Exception:
+            full_sme_ref = universe
+        wl_items = _normalize_and_dedupe_watchlist(watchlist_store, full_sme_ref, bse_id_map)
         if not wl_items:
             st.info("Your watchlist is empty. Upload an Excel/CSV above or save stocks from any table/dossier.")
         else:
-            # Build UniverseStock list for Watchlist merged with Screener SME index + cached data (exact same details as All SMEs)
-            uni_by_sym = {u.symbol.upper(): u for u in universe}
+            # Build UniverseStock list merged with full NSE-SME + BSE-SME index + cached data
+            uni_by_sym = {u.symbol.upper(): u for u in full_sme_ref}
             wl_universe: list[UniverseStock] = []
             for entry in wl_items:
                 sym = str(entry.get("symbol", "")).strip().upper()
@@ -1239,14 +1340,13 @@ def render() -> None:
             _hydrate_cached_bundles(client, wl_universe)
 
             wl_df = _universe_to_df(wl_universe, bundles, industry_map=industry_map)
-            # Fill missing CMP/MCap/P/E/ROCE/Industry strictly from SQLite cache during render (never blocks sorting)
+            # Fill missing CMP/MCap/P/E/ROCE/Industry across all Watchlist rows strictly from SQLite cache
             if not wl_df.empty:
-                total_wp = max(1, (len(wl_df) + 9) // 10)
-                cur_wp = max(1, min(int(st.session_state.get("wl_fixed_tbl_page", 1)), total_wp))
-                w_start = (cur_wp - 1) * 10
-                w_end = min(w_start + 10, len(wl_df))
+                from sme_scanner.screener_client import parse_number
+
                 wl_by_sym = {u.symbol: u for u in wl_universe}
-                for r_idx in range(w_start, w_end):
+                wl_ind_updates: dict[str, str] = {}
+                for r_idx in range(len(wl_df)):
                     r_sym = str(wl_df.at[r_idx, "Symbol"])
                     needs_info = pd.isna(wl_df.at[r_idx, "CMP (₹)"]) or not str(wl_df.at[r_idx, "Industry"] or "").strip()
                     if needs_info and r_sym in wl_by_sym:
@@ -1255,7 +1355,11 @@ def render() -> None:
                             if not pg:
                                 continue
                             top = pg.get("top_ratios", {})
-                            from sme_scanner.screener_client import parse_number
+                            if pg.get("name") and (
+                                not str(wl_df.at[r_idx, "Company"] or "").strip()
+                                or str(wl_df.at[r_idx, "Company"]) == r_sym
+                            ):
+                                wl_df.at[r_idx, "Company"] = str(pg["name"]).strip()
                             if pd.isna(wl_df.at[r_idx, "CMP (₹)"]):
                                 wl_df.at[r_idx, "CMP (₹)"] = parse_number(top.get("Current Price"))
                             if pd.isna(wl_df.at[r_idx, "MCap (₹ Cr)"]):
@@ -1265,7 +1369,10 @@ def render() -> None:
                             if pd.isna(wl_df.at[r_idx, "ROCE %"]):
                                 wl_df.at[r_idx, "ROCE %"] = parse_number(top.get("ROCE"))
                             if not str(wl_df.at[r_idx, "Industry"] or "").strip():
-                                wl_df.at[r_idx, "Industry"] = str(pg.get("industry") or pg.get("sector") or "").strip()
+                                ind_found = str(pg.get("industry") or pg.get("sector") or "").strip()
+                                if ind_found:
+                                    wl_df.at[r_idx, "Industry"] = ind_found
+                                    wl_ind_updates[r_sym] = ind_found
                             q_tbl = pg.get("tables", {}).get("quarters", {})
                             if pd.isna(wl_df.at[r_idx, "Sales Qtr (₹ Cr)"]) and q_tbl:
                                 wl_df.at[r_idx, "Sales Qtr (₹ Cr)"] = _last_table_val(q_tbl, "Sales")
@@ -1275,6 +1382,8 @@ def render() -> None:
                                 wl_df.at[r_idx, "NP Qtr (₹ Cr)"] = _last_table_val(q_tbl, "Net Profit")
                         except Exception:
                             pass
+                if wl_ind_updates:
+                    client.save_symbol_industry_map(wl_ind_updates)
 
             wl_view, clear_wl_clicked = _apply_table_filter_bar(
                 df=wl_df,

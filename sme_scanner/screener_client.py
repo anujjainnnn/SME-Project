@@ -571,7 +571,7 @@ class ScreenerClient:
                 continue
             seen_syms.add(resolved_sym)
 
-            board = "BSE-SME" if exch_hint == "BSE" else ("NSE" if exch_hint == "NSE" else "Mainboard")
+            board = ref.exchange_board if ref else "Mainboard"
             url_path = f"/company/{resolved_sym}/"
             item = UniverseStock(
                 screener_id="",
