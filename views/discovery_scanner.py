@@ -31,7 +31,7 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _get_client(_ver: int = 4) -> ScreenerClient:
+def _get_client(_ver: int = 5) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
@@ -61,20 +61,31 @@ def _save_active_universe(
     st.session_state["universe"] = universe
     st.session_state["universe_label"] = label
     st.session_state["universe_source"] = source
+    meta = client.get_snapshot_metadata() if hasattr(client, "get_snapshot_metadata") else {}
     client.cache.set(
-        "active_universe_state",
+        "active_universe_state_v2",
         "state",
         {
             "source": source,
             "label": label,
+            "bhavcopy_nse_date": meta.get("nse_date", ""),
+            "generated_at": meta.get("generated_at", ""),
             "items": [vars(u) for u in universe],
         },
     )
 
 
 def _load_active_universe(client: ScreenerClient) -> tuple[str, str, list[UniverseStock]] | None:
-    saved = client.cache.get("active_universe_state", max_age_hours=24.0 * 365.0)
+    saved = client.cache.get("active_universe_state_v2", max_age_hours=24.0 * 365.0)
     if not saved or not saved.get("items"):
+        return None
+    # Invalidate older cached list automatically whenever a newer Bhavcopy snapshot arrives
+    meta = client.get_snapshot_metadata() if hasattr(client, "get_snapshot_metadata") else {}
+    snap_gen = str(meta.get("generated_at") or "")
+    saved_gen = str(saved.get("generated_at") or "")
+    if snap_gen and saved_gen != snap_gen:
+        return None
+    if meta.get("nse_date") and not saved.get("bhavcopy_nse_date"):
         return None
     items = [UniverseStock(**row) for row in saved["items"]]
     return saved.get("source", "Both (NSE Emerge + BSE SME)"), saved.get("label", ""), items
@@ -501,6 +512,11 @@ def render() -> None:
         source = st.selectbox("Data Source", source_opts, index=src_idx)
         if st.session_state.get("universe_label"):
             st.caption(f"Active list: **{st.session_state['universe_label']}**")
+        meta = client.get_snapshot_metadata() if hasattr(client, "get_snapshot_metadata") else {}
+        if meta.get("nse_date") or meta.get("bse_date"):
+            st.caption(
+                f"Auto Bhavcopy: **NSE {meta.get('nse_date') or '—'}** · **BSE {meta.get('bse_date') or '—'}**"
+            )
         custom_url = ""
         if source == "Custom Screener.in URL":
             custom_url = st.text_input("Screener.in URL", placeholder="https://www.screener.in/screens/...")

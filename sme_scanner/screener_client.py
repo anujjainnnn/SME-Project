@@ -30,26 +30,31 @@ DEFAULT_HEADERS = {
 }
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=4)
+def _load_json_by_mtime(path_str: str, mtime: float) -> Any:
+    """Cache parsed JSON keyed by file mtime so daily Bhavcopy pushes reload automatically."""
+    _ = mtime
+    return json.loads(Path(path_str).read_text(encoding="utf-8"))
+
+
 def _load_bundled_snapshot() -> dict[str, Any]:
     """Load pre-built universe & market industry seed so cold cloud boots render in <1s."""
     snap_path = Path(__file__).with_name("sme_snapshot.json")
     if not snap_path.exists():
         return {}
     try:
-        data = json.loads(snap_path.read_text(encoding="utf-8"))
+        data = _load_json_by_mtime(str(snap_path), snap_path.stat().st_mtime)
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
-@lru_cache(maxsize=1)
 def _load_bundled_bse_map() -> dict[str, str]:
     bundled_path = Path(__file__).with_name("bse_scrip_map.json")
     if not bundled_path.exists():
         return {}
     try:
-        loaded = json.loads(bundled_path.read_text(encoding="utf-8"))
+        loaded = _load_json_by_mtime(str(bundled_path), bundled_path.stat().st_mtime)
         if isinstance(loaded, dict):
             return {str(k).strip(): str(v).strip().upper() for k, v in loaded.items() if k and v}
     except Exception:
@@ -299,6 +304,7 @@ class ScreenerClient:
         custom_screen_url: str = "",
         force_refresh: bool = False,
         progress_cb: Callable[[float, str], None] | None = None,
+        apply_bhavcopy: bool = True,
     ) -> list[UniverseStock]:
         """Load SME universe from Screener index pages or a custom Screener URL."""
         source_map = {
@@ -323,16 +329,20 @@ class ScreenerClient:
         else:
             targets = source_map.get(source, source_map["NSE SME Emerge"])
 
-        cache_key = f"universe::{source}::{custom_screen_url.strip()}"
+        cache_key = f"universe_bhav_v1::{source}::{custom_screen_url.strip()}"
+        snap = _load_bundled_snapshot() if (source == "Both (NSE Emerge + BSE SME)" and not custom_screen_url.strip()) else {}
+        snap_gen = str(snap.get("generated_at") or "")
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=6.0)
-            if cached:
+            if isinstance(cached, dict) and cached.get("items"):
+                if not snap_gen or cached.get("generated_at", "") == snap_gen:
+                    return [UniverseStock(**row) for row in cached["items"]]
+            elif isinstance(cached, list) and cached and not snap_gen:
                 return [UniverseStock(**row) for row in cached]
-            if source == "Both (NSE Emerge + BSE SME)" and not custom_screen_url.strip():
-                snap = _load_bundled_snapshot()
+            if snap:
                 snap_items = snap.get("universe")
                 if isinstance(snap_items, list) and snap_items:
-                    self.cache.set(cache_key, "universe", snap_items)
+                    self.cache.set(cache_key, "universe", {"generated_at": snap_gen, "items": snap_items})
                     return [UniverseStock(**row) for row in snap_items]
 
         collected: dict[str, UniverseStock] = {}
@@ -371,11 +381,52 @@ class ScreenerClient:
                     )
 
         results = list(collected.values())
+        if apply_bhavcopy and force_refresh and source in {"NSE SME Emerge", "BSE SME", "Both (NSE Emerge + BSE SME)"}:
+            try:
+                from .bhavcopy import (
+                    extract_bhavcopy_sme_universe,
+                    fetch_latest_bse_bhavcopy,
+                    fetch_latest_nse_bhavcopy,
+                    merge_screener_with_bhavcopy,
+                )
+
+                if progress_cb:
+                    progress_cb(0.92, "Cross-checking latest NSE + BSE Bhavcopy...")
+                nse_dt, df_n = fetch_latest_nse_bhavcopy()
+                bse_dt, df_b = fetch_latest_bse_bhavcopy()
+                if df_n is not None or df_b is not None:
+                    bhav = extract_bhavcopy_sme_universe(df_n, df_b)
+                    results = merge_screener_with_bhavcopy(results, bhav, board_filter=source)
+                    self.cache.set(
+                        "bhavcopy_meta",
+                        "state",
+                        {"nse_date": nse_dt or "", "bse_date": bse_dt or ""},
+                    )
+            except Exception:
+                pass
         if results:
             self.cache.set(
-                cache_key, "universe", [vars(r) for r in results]
+                cache_key,
+                "universe",
+                {"generated_at": snap_gen, "items": [vars(r) for r in results]},
             )
         return results
+
+    def get_snapshot_metadata(self) -> dict[str, str]:
+        """Return latest synced Bhavcopy trade dates & snapshot timestamp."""
+        live_meta = self.cache.get("bhavcopy_meta", max_age_hours=24.0 * 7.0)
+        if isinstance(live_meta, dict) and (live_meta.get("nse_date") or live_meta.get("bse_date")):
+            return {
+                "nse_date": str(live_meta.get("nse_date") or ""),
+                "bse_date": str(live_meta.get("bse_date") or ""),
+                "generated_at": "",
+            }
+        snap = _load_bundled_snapshot()
+        return {
+            "nse_date": str(snap.get("bhavcopy_nse_date") or ""),
+            "bse_date": str(snap.get("bhavcopy_bse_date") or ""),
+            "generated_at": str(snap.get("generated_at") or ""),
+        }
 
     def parse_uploaded_file(self, file_obj: Any) -> list[UniverseStock]:
         """Parse an uploaded CSV or Excel (.xlsx/.xls) file into UniverseStock records."""

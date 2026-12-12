@@ -284,16 +284,22 @@ class WatchlistStore:
         self.save([])
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
+def _load_bse_json_by_mtime(path_str: str, mtime: float) -> dict[str, str]:
+    _ = mtime
+    raw = json.loads(Path(path_str).read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        return {str(k).strip(): str(v).strip().upper() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+    return {}
+
+
 def _load_bundled_bse_map() -> dict[str, str]:
-    """Load bundled BSE scrip_code -> scrip_id mapping once per process (works offline/on Streamlit Cloud)."""
+    """Load bundled BSE scrip_code -> scrip_id mapping (auto-refreshes when file changes on disk)."""
     bundled = Path(__file__).with_name("bse_scrip_map.json")
     if not bundled.exists():
         return {}
     try:
-        raw = json.loads(bundled.read_text(encoding="utf-8"))
-        if isinstance(raw, dict):
-            return {str(k).strip(): str(v).strip().upper() for k, v in raw.items() if str(k).strip() and str(v).strip()}
+        return _load_bse_json_by_mtime(str(bundled), bundled.stat().st_mtime)
     except Exception:
         pass
     return {}

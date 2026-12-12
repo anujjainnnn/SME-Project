@@ -1,0 +1,41 @@
+name: Daily NSE + BSE Bhavcopy Sync
+
+on:
+  schedule:
+    # Mon-Fri at 13:45 UTC (19:15 IST, after NSE & BSE publish evening UDiFF Bhavcopy)
+    - cron: "45 13 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-bhavcopy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Download latest NSE & BSE Bhavcopy and sync SME universe
+        run: python -m sme_scanner.bhavcopy --sync
+
+      - name: Commit & push updated Bhavcopy snapshot if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add sme_scanner/sme_snapshot.json sme_scanner/bse_scrip_map.json
+          if git diff --cached --quiet; then
+            echo "No Bhavcopy changes to commit."
+          else
+            git commit -m "chore: daily automated NSE + BSE Bhavcopy SME sync"
+            git push
+          fi

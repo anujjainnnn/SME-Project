@@ -8,6 +8,7 @@ from pathlib import Path
 import streamlit as st
 
 from sme_scanner import (
+    bhavcopy,
     canslim_intraday,
     doc_reader,
     fundamental,
@@ -34,6 +35,7 @@ _WATCHED_MODULES = [
     technical,
     fundamental,
     screener_client,
+    bhavcopy,
     scorer,
     storyline,
     canslim_intraday,
