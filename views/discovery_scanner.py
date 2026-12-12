@@ -31,7 +31,7 @@ from views.fixed_table import render_fixed_clickable_table
 
 
 @st.cache_resource
-def _get_client(_ver: int = 3) -> ScreenerClient:
+def _get_client(_ver: int = 4) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
@@ -94,27 +94,20 @@ def _mark_audited_symbols(client: ScreenerClient, symbols: list[str] | set[str])
 
 
 def _hydrate_cached_bundles(client: ScreenerClient, universe: list[UniverseStock]) -> None:
-    """Load audited companies from SQLite cache without hitting the network on page refresh."""
+    """Load audited companies from SQLite cache without scanning un-audited symbols on every boot."""
     bundles = st.session_state["scanned_bundles"]
     audited_set = _load_audited_symbols(client)
+    if not audited_set:
+        return
     for item in universe:
-        if item.symbol in bundles:
+        if item.symbol in bundles or item.symbol not in audited_set:
             continue
-        clean_path = item.url_path if item.url_path.startswith("/") else f"/{item.url_path}"
-        if not clean_path.endswith("/"):
-            clean_path += "/"
-        comp_cached = client.cache.get(f"company::{clean_path}", max_age_hours=None)
-        if comp_cached is None:
-            continue
-        sid = str(comp_cached.get("screener_id") or item.screener_id or "").strip()
-        has_chart = bool(sid and client.cache.get(f"chart::{sid}::365", max_age_hours=None) is not None)
-        if item.symbol in audited_set or has_chart:
-            try:
-                bundles[item.symbol] = scan_single_company(
-                    client, item, force_refresh=False, cache_only=True
-                )
-            except Exception:
-                pass
+        try:
+            bundles[item.symbol] = scan_single_company(
+                client, item, force_refresh=False, cache_only=True
+            )
+        except Exception:
+            pass
 
 
 def _last_table_val(tbl: dict[str, Any], prefix: str) -> float | None:
@@ -487,18 +480,17 @@ def render() -> None:
             st.session_state["universe_source"] = r_source
             _hydrate_cached_bundles(client, r_uni)
         else:
-            with st.spinner("Loading NSE Emerge & BSE SME universe from Screener.in..."):
-                try:
-                    uni = client.fetch_universe("Both (NSE Emerge + BSE SME)")
-                    _save_active_universe(
-                        client,
-                        "Both (NSE Emerge + BSE SME)",
-                        f"NSE Emerge + BSE SME ({len(uni)})",
-                        uni,
-                    )
-                    _hydrate_cached_bundles(client, uni)
-                except Exception as exc:
-                    st.warning(f"Could not auto-load SME universe: {exc}")
+            try:
+                uni = client.fetch_universe("Both (NSE Emerge + BSE SME)")
+                _save_active_universe(
+                    client,
+                    "Both (NSE Emerge + BSE SME)",
+                    f"NSE Emerge + BSE SME ({len(uni)})",
+                    uni,
+                )
+                _hydrate_cached_bundles(client, uni)
+            except Exception as exc:
+                st.warning(f"Could not auto-load SME universe: {exc}")
 
     # Clean Sidebar (Excel/CSV upload lives in Watchlist tab; sidebar Data Source is only for market universe)
     with st.sidebar:
@@ -857,12 +849,18 @@ def render() -> None:
 
         if ind_list:
             ind_df = pd.DataFrame(ind_list)
-            ic1, ic2 = st.columns([2.2, 1.3])
+            ic1, ic2, ic3 = st.columns([2.0, 1.2, 0.8])
             ind_q = ic1.text_input("Search Industry", placeholder="e.g. Electronics, Defence, Construction, Chemicals...")
             ind_sort = ic2.selectbox(
                 "Sort Industries By",
                 ["Sales Growth %", "Wtd Avg ROCE %", "Median 1Y Ret %", "OPM %", "Companies"],
             )
+            with ic3:
+                st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+                if st.button("Refresh Live", key="btn_refresh_mkt_ind", width="stretch"):
+                    with st.spinner("Refreshing Screener industries..."):
+                        ind_list = client.fetch_market_industries(force_refresh=True)
+                    st.rerun()
             ind_view = ind_df.copy()
             if ind_q.strip():
                 ind_view = ind_view[ind_view["Industry"].str.lower().str.contains(ind_q.strip().lower(), na=False)]

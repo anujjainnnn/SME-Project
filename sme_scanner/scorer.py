@@ -302,9 +302,20 @@ def _load_bundled_bse_map() -> dict[str, str]:
 def _clean_bse_digits(val: str) -> str:
     """Strip Excel float suffix (e.g. '544919.0') and whitespace from a numeric code."""
     s = str(val or "").strip().upper()
-    if re.fullmatch(r"\d+\.0+", s):
-        s = s.split(".", 1)[0]
+    if "." in s:
+        head, tail = s.split(".", 1)
+        if head.isdigit() and tail and set(tail) == {"0"}:
+            return head
     return s
+
+
+def _lookup_bse_ticker(code: str, bse_id_map: dict[str, str] | None = None) -> str | None:
+    """O(1) lookup of BSE scrip_id without rebuilding the 5,149-entry map per row."""
+    if bse_id_map:
+        hit = bse_id_map.get(code)
+        if hit:
+            return str(hit).strip().upper()
+    return _load_bundled_bse_map().get(code)
 
 
 def resolve_display_symbol(symbol: str, bse_id_map: dict[str, str] | None = None) -> str:
@@ -312,17 +323,18 @@ def resolve_display_symbol(symbol: str, bse_id_map: dict[str, str] | None = None
     sym = _clean_bse_digits(symbol)
     if not sym or sym in {"NAN", "NONE"}:
         return ""
-    effective_map = _load_bundled_bse_map()
-    if bse_id_map:
-        effective_map = {**effective_map, **{_clean_bse_digits(k): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
     if ":" in sym:
         exch, code = sym.split(":", 1)
         code_clean = _clean_bse_digits(code)
-        if code_clean.isdigit() and code_clean in effective_map:
-            return f"BSE:{effective_map[code_clean]}"
+        if code_clean.isdigit():
+            mapped = _lookup_bse_ticker(code_clean, bse_id_map)
+            if mapped:
+                return f"BSE:{mapped}"
         return f"{exch.strip().upper()}:{code_clean}"
-    if sym.isdigit() and sym in effective_map:
-        return effective_map[sym]
+    if sym.isdigit():
+        mapped = _lookup_bse_ticker(sym, bse_id_map)
+        if mapped:
+            return mapped
     return sym
 
 
@@ -342,23 +354,20 @@ def format_tradingview_symbol(
     if not sym or sym in {"NAN", "NONE"}:
         return ""
 
-    effective_map = _load_bundled_bse_map()
-    if bse_id_map:
-        effective_map = {**effective_map, **{_clean_bse_digits(k): str(v).strip().upper() for k, v in bse_id_map.items() if k and v}}
-
     if ":" in sym:
         exch, code = sym.split(":", 1)
         exch = exch.strip().upper()
         code_clean = _clean_bse_digits(code)
         if code_clean.isdigit():
             exch = "BSE"
-            if code_clean in effective_map:
-                code_clean = effective_map[code_clean]
+            mapped = _lookup_bse_ticker(code_clean, bse_id_map)
+            if mapped:
+                code_clean = mapped
         code_clean = _sanitize_tv_ticker(code_clean)
         return f"{exch}:{code_clean}" if exch in {"NSE", "BSE"} and code_clean else ""
 
     if sym.isdigit():
-        resolved = effective_map.get(sym, sym)
+        resolved = _lookup_bse_ticker(sym, bse_id_map) or sym
         return f"BSE:{_sanitize_tv_ticker(resolved)}"
 
     tag = str(exchange_tag or "").upper()
@@ -388,11 +397,9 @@ def build_tradingview_watchlist_text(
     if isinstance(records, pd.DataFrame):
         if records.empty or "Symbol" not in records.columns:
             return ""
-        has_board = "Board" in records.columns
-        rows_iter = (
-            (row["Symbol"], row["Board"] if has_board else default_board)
-            for _, row in records.iterrows()
-        )
+        syms_list = records["Symbol"].tolist()
+        boards_list = records["Board"].tolist() if "Board" in records.columns else [default_board] * len(syms_list)
+        rows_iter = zip(syms_list, boards_list)
     else:
         rows_iter = (
             (

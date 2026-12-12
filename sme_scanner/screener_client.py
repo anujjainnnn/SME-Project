@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
@@ -27,6 +28,33 @@ DEFAULT_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
+
+
+@lru_cache(maxsize=1)
+def _load_bundled_snapshot() -> dict[str, Any]:
+    """Load pre-built universe & market industry seed so cold cloud boots render in <1s."""
+    snap_path = Path(__file__).with_name("sme_snapshot.json")
+    if not snap_path.exists():
+        return {}
+    try:
+        data = json.loads(snap_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+@lru_cache(maxsize=1)
+def _load_bundled_bse_map() -> dict[str, str]:
+    bundled_path = Path(__file__).with_name("bse_scrip_map.json")
+    if not bundled_path.exists():
+        return {}
+    try:
+        loaded = json.loads(bundled_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return {str(k).strip(): str(v).strip().upper() for k, v in loaded.items() if k and v}
+    except Exception:
+        pass
+    return {}
 
 
 def parse_number(text: str | float | int | None) -> float | None:
@@ -300,6 +328,12 @@ class ScreenerClient:
             cached = self.cache.get(cache_key, max_age_hours=6.0)
             if cached:
                 return [UniverseStock(**row) for row in cached]
+            if source == "Both (NSE Emerge + BSE SME)" and not custom_screen_url.strip():
+                snap = _load_bundled_snapshot()
+                snap_items = snap.get("universe")
+                if isinstance(snap_items, list) and snap_items:
+                    self.cache.set(cache_key, "universe", snap_items)
+                    return [UniverseStock(**row) for row in snap_items]
 
         collected: dict[str, UniverseStock] = {}
         total_targets = len(targets)
@@ -660,6 +694,10 @@ class ScreenerClient:
             cached = self.cache.get(cache_key, max_age_hours=12.0)
             if cached:
                 return cached
+            snap_inds = _load_bundled_snapshot().get("market_industries")
+            if isinstance(snap_inds, list) and snap_inds:
+                self.cache.set(cache_key, "market", snap_inds)
+                return snap_inds
 
         resp = self._get(f"{BASE_URL}/market/")
         soup = BeautifulSoup(resp.text, "html.parser")
@@ -764,24 +802,16 @@ class ScreenerClient:
         return results
 
     def get_bse_scrip_id_map(self, force_refresh: bool = False) -> dict[str, str]:
-        """Map numeric BSE scrip codes (e.g. '544844') to alphabetic BSE scrip IDs (e.g. 'PPEL') for TradingView."""
-        # Always start from bundled static map so Streamlit Cloud works even if api.bseindia.com blocks cloud IPs
-        mapping: dict[str, str] = {}
-        bundled_path = Path(__file__).with_name("bse_scrip_map.json")
-        if bundled_path.exists():
-            try:
-                loaded = json.loads(bundled_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    mapping.update(loaded)
-            except Exception:
-                pass
+        """Map numeric BSE scrip codes (e.g. '544844') to alphabetic BSE scrip IDs (e.g. 'PPEL')."""
+        # Return bundled map instantly without hitting api.bseindia.com (which hangs 20s on cloud IPs)
+        mapping = dict(_load_bundled_bse_map())
 
-        cache_key = "bse_scrip_id_map_v1"
+        cache_key = "bse_scrip_id_map_v2"
         if not force_refresh:
-            cached = self.cache.get(cache_key, max_age_hours=24.0)
+            cached = self.cache.get(cache_key, max_age_hours=24.0 * 7.0)
             if isinstance(cached, dict) and cached:
                 mapping.update(cached)
-                return mapping
+            return mapping
 
         live_map: dict[str, str] = {}
         try:
@@ -789,7 +819,7 @@ class ScreenerClient:
                 "https://api.bseindia.com/BseIndiaAPI/api/ListofScripData/w",
                 params={"Group": "", "Scripcode": "", "industry": "", "segment": "Equity", "status": "Active"},
                 headers={"User-Agent": DEFAULT_HEADERS["User-Agent"], "Referer": "https://www.bseindia.com/"},
-                timeout=20,
+                timeout=6,
             )
             if resp.ok:
                 for row in resp.json():
@@ -800,9 +830,8 @@ class ScreenerClient:
         except Exception:
             pass
 
-        if live_map:
-            self.cache.set(cache_key, "bse_map", live_map)
-            mapping.update(live_map)
+        self.cache.set(cache_key, "bse_map", live_map)
+        mapping.update(live_map)
         return mapping
 
     def fetch_schedule_breakdown(
@@ -869,9 +898,15 @@ class ScreenerClient:
         return {}
 
     def get_cached_symbol_industry_map(self) -> dict[str, str]:
-        """Return cached {symbol: industry} mapping from SQLite."""
+        """Return cached {symbol: industry} mapping from SQLite merged with bundled snapshot."""
+        base: dict[str, str] = {}
+        snap_ind = _load_bundled_snapshot().get("symbol_industries")
+        if isinstance(snap_ind, dict):
+            base.update({str(k).strip(): str(v).strip() for k, v in snap_ind.items() if k and v})
         cached = self.cache.get("symbol_industry_map", max_age_hours=24.0 * 30.0)
-        return dict(cached) if isinstance(cached, dict) else {}
+        if isinstance(cached, dict):
+            base.update(cached)
+        return base
 
     def save_symbol_industry_map(self, updates: dict[str, str]) -> dict[str, str]:
         """Merge and persist {symbol: industry} entries into SQLite cache."""
