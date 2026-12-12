@@ -85,6 +85,17 @@ def _clean_pdf_text(raw_text: str) -> str:
             )
         ):
             continue
+        # Strip inline running annual-report section banners & footers without discarding preceding revenue/EBITDA text
+        ln = re.sub(
+            r"\b(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW)\b(?:\s+(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW))*\s*(?:\d{1,3}\s*)?(?:[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?)?",
+            " ",
+            ln,
+            flags=re.IGNORECASE,
+        )
+        ln = re.sub(r"\b\d{0,3}\s*[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?\b", " ", ln)
+        ln = re.sub(r"\s+", " ", ln).strip()
+        if not ln:
+            continue
         # Drop table-of-contents dot-leaders and pure numeric rows
         if "...." in ln or re.search(r"\.{5,}", ln):
             continue
@@ -92,15 +103,16 @@ def _clean_pdf_text(raw_text: str) -> str:
         digit_cnt = sum(ch.isdigit() for ch in ln)
         if digit_cnt > 12 and alpha_cnt < 10:
             continue
-        # Strip repetitive speaker tags at start of transcript turn ("Rajesh Sharma:")
+        # Strip repetitive speaker tags and stray leading Roman numerals ("I Net profit ratio...")
         ln = re.sub(r"^[A-Z][A-Za-z.\s]{2,28}:\s+", "", ln)
+        ln = re.sub(r"^(?:[IVX]{1,4})\s+(?=[A-Z])", "", ln)
         cleaned_lines.append(ln)
     return "\n".join(cleaned_lines)
 
 
 def _clean_sentence(s: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
-    s = re.sub(r"^(?:[\-\*\u2022]+|\d+[.)])\s+", "", s).strip()
+    s = re.sub(r"^(?:[\-\*\u2022]+|\d+[.)]|[IVX]{1,4})\s+(?=[A-Za-z₹])", "", s).strip()
     if s and s[0].islower():
         s = s[0].upper() + s[1:]
     return s
@@ -119,7 +131,7 @@ def _is_complete_prose_sentence(c: str) -> bool:
     words = c.split()
     if len(words) < 7:
         return False
-    if sum(ch.isalpha() for ch in c) < len(c) * 0.52:
+    if sum(ch.isalpha() for ch in c) < len(c) * 0.45:
         return False
     if c.count("(") != c.count(")"):
         return False
@@ -177,7 +189,7 @@ def _top_sentences(
     scored: list[tuple[int, int, str]] = []
     for item in sentences:
         pg, s = item if isinstance(item, tuple) else (0, item)
-        if s in seen:
+        if s in seen or _is_admin_disclosure_noise(s.lower()):
             continue
         sc = _score_sentence(s, keywords)
         if sc >= 2:
@@ -223,8 +235,24 @@ _ADMIN_NOISE_KW = (
 _OPERATING_OVERRIDE_KW = ("revenue", "ebitda", "operating profit", "net profit", "pat margin", "opm", "order book")
 
 
+_MACRO_FILLER_KW = (
+    "union budget",
+    "public capital expenditure",
+    "indian economy",
+    "global economy",
+    "industrial sector estimated",
+    "pli schemes",
+    "world bank",
+    "fiscal deficit",
+    "lakh crore",
+    "gdp growth",
+)
+
+
 def _is_admin_disclosure_noise(low: str) -> bool:
-    """Reject legal/administrative disclosure sentences unless they directly report operating P&L metrics."""
+    """Reject legal/compliance and macro-economy filler sentences so only company financials show."""
+    if any(k in low for k in _MACRO_FILLER_KW):
+        return True
     if not any(k in low for k in _ADMIN_NOISE_KW) and " csr " not in f" {low} ":
         return False
     # Never allow consideration/allotment/remuneration/sitting fee disclosures through
@@ -233,12 +261,43 @@ def _is_admin_disclosure_noise(low: str) -> bool:
     return not any(k in low for k in _OPERATING_OVERRIDE_KW)
 
 
+def _format_labeled_figure_summary(
+    s: str, cur_pat: re.Pattern[str], pct_pat: re.Pattern[str], ratio_pat: re.Pattern[str]
+) -> tuple[str, str]:
+    """Return (labeled_figures_summary, clean_context_prose) for a PDF financial sentence."""
+    card_pat = re.compile(
+        rf"({cur_pat.pattern})\s+(Revenue|EBITDA|Profit After Tax \(PAT\)|PAT|Net Profit|PBT)\s*([+\-]?\d+(?:\.\d+)?\s*%)?",
+        flags=re.IGNORECASE,
+    )
+    card_hits = card_pat.findall(s)
+    if len(card_hits) >= 2:
+        parts = []
+        prose_parts = []
+        for amt, lbl, gr in card_hits[:3]:
+            lbl_clean = "PAT" if "profit after tax" in lbl.lower() else lbl
+            amt_c = re.sub(r"\s+", " ", amt).strip()
+            gr_c = re.sub(r"\s+", " ", gr).strip() if gr else ""
+            parts.append(f"{lbl_clean}: {amt_c}" + (f" ({gr_c})" if gr_c else ""))
+            prose_parts.append(f"{lbl_clean} of {amt_c}" + (f" ({gr_c} YoY)" if gr_c else ""))
+        prose = "Reported " + ", ".join(prose_parts[:-1]) + f", and {prose_parts[-1]}."
+        return " · ".join(parts), prose
+
+    cur_hits = [re.sub(r"\s+", " ", h).strip() for h in cur_pat.findall(s)]
+    pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
+    rat_hits = [re.sub(r"\s+", " ", h).strip() for h in ratio_pat.findall(s)]
+    all_vals = (cur_hits + pct_hits + rat_hits)[:3]
+    clean_s = re.sub(r"\s+([.!?])", r"\1", s).strip()
+    if len(all_vals) == 2 and all(v.endswith("%") for v in all_vals):
+        return f"{all_vals[0]} → {all_vals[1]}", clean_s
+    return ", ".join(all_vals), clean_s
+
+
 def _extract_financial_figure_stories(
     sentences: list[tuple[int, str]] | list[str], limit: int = 10
 ) -> tuple[list[dict[str, str]], str, dict[str, str]]:
-    """Extract only relevant P&L, growth, margin, guidance, capex, and ratio stories (excluding legal/admin noise)."""
+    """Extract only company-specific P&L, growth, margin, guidance, capex, and ratio stories."""
     cur_pat = re.compile(
-        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh|mn|billion)",
+        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:lakh\s+crores?|lakh\s+cr|crores|crore|cr|lakhs|lakh|mn|billion)",
         flags=re.IGNORECASE,
     )
     pct_pat = re.compile(r"(?<![\d\-])[+\-]?\d+(?:\.\d+)?(?:\s*(?:\-|to)\s*\d+(?:\.\d+)?)?\s*%")
@@ -295,35 +354,72 @@ def _extract_financial_figure_stories(
             continue
         seen_prefix.append(norm)
         per_bucket_cap[topic] = per_bucket_cap.get(topic, 0) + 1
-        cur_hits = [re.sub(r"\s+", " ", h).strip() for h in cur_pat.findall(s)]
-        pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
-        rat_hits = [re.sub(r"\s+", " ", h).strip() for h in ratio_pat.findall(s)]
-        badges = ", ".join((cur_hits + pct_hits + rat_hits)[:4])
+        badges, clean_story = _format_labeled_figure_summary(s, cur_pat, pct_pat, ratio_pat)
+        if " · " in badges and ("Revenue:" in badges or "EBITDA:" in badges):
+            topic = "P&L Summary"
         page_lbl = f"p. {pg}" if pg > 0 else ""
-        items.append({"topic": topic, "badges": badges, "page": page_lbl, "story": s})
+        items.append({"topic": topic, "badges": badges, "page": page_lbl, "story": clean_story})
         if len(items) >= limit:
             break
 
-    # Extract concise P&L KPI snapshot strictly from the filtered operational sentences
+    # Extract concise P&L KPI snapshot (supporting both '<Label> ₹...' and '₹... <Label>')
     fin_kpis: dict[str, str] = {}
-    kpi_patterns = [
-        ("Revenue", rf"(?:revenue|sales|turnover)\b[^.\n]{{0,35}}?({cur_pat.pattern})"),
-        ("Rev Growth", rf"(?:revenue|sales|top[\s\-]*line)\b[^.\n]{{0,55}}?({pct_pat.pattern})"),
-        ("EBITDA", rf"(?:ebitda|operating\s*profit)\b[^.\n]{{0,30}}?({cur_pat.pattern})"),
-        ("EBITDA Margin", rf"(?:ebitda\s*margin|opm|operating\s*margin)\b[^.\n]{{0,30}}?({pct_pat.pattern})"),
-        ("PAT", rf"(?:\bpat\b|net\s*profit|profit\s*after\s*tax)\b[^.\n]{{0,45}}?({cur_pat.pattern})"),
-        ("ROCE / ROE", rf"\b(?:roce|roe)\b[^.\n]{{0,20}}?({pct_pat.pattern})"),
+    kpi_patterns: list[tuple[str, list[str]]] = [
+        (
+            "Revenue",
+            [
+                rf"(?:revenue|sales|turnover)\b[^.\n]{{0,35}}?({cur_pat.pattern})",
+                rf"({cur_pat.pattern})\s+(?:revenue|sales|turnover)\b",
+            ],
+        ),
+        (
+            "Rev Growth",
+            [
+                rf"(?:revenue|sales|top[\s\-]*line)\b[^.\n]{{0,55}}?({pct_pat.pattern})",
+            ],
+        ),
+        (
+            "EBITDA",
+            [
+                rf"(?:ebitda|operating\s*profit)\b[^.\n]{{0,30}}?({cur_pat.pattern})",
+                rf"({cur_pat.pattern})\s+(?:ebitda|operating\s*profit)\b",
+            ],
+        ),
+        (
+            "EBITDA Margin",
+            [
+                rf"(?:ebitda\s*margin|opm|operating\s*margin)\b[^.\n]{{0,30}}?({pct_pat.pattern})",
+            ],
+        ),
+        (
+            "PAT",
+            [
+                rf"(?:\bpat\b|net\s*profit|profit\s*after\s*tax)\b[^.\n]{{0,45}}?({cur_pat.pattern})",
+                rf"({cur_pat.pattern})\s+(?:profit\s*after\s*tax(?:\s*\(pat\))?|\bpat\b|net\s*profit)\b",
+            ],
+        ),
+        (
+            "ROCE / ROE",
+            [
+                rf"\b(?:roce|roe)\b[^.\n]{{0,20}}?({pct_pat.pattern})",
+            ],
+        ),
     ]
-    for k_lbl, k_pat in kpi_patterns:
-        for it in items:
-            m = re.search(k_pat, it["story"], flags=re.IGNORECASE)
-            if m:
-                raw_v = m.group(1) if m.lastindex else m.group(0)
-                clean_v = re.sub(r"\s+", " ", raw_v).strip()
-                if not re.search(r"\d", clean_v):
-                    continue
-                fin_kpis[k_lbl] = f"{clean_v} ({it['page']})" if it["page"] else clean_v
+    for k_lbl, pats in kpi_patterns:
+        matched_val = None
+        for k_pat in pats:
+            for it in items:
+                m = re.search(k_pat, it["story"], flags=re.IGNORECASE)
+                if m:
+                    raw_v = m.group(1) if m.lastindex else m.group(0)
+                    clean_v = re.sub(r"\s+", " ", raw_v).strip()
+                    if re.search(r"\d", clean_v):
+                        matched_val = f"{clean_v} ({it['page']})" if it["page"] else clean_v
+                        break
+            if matched_val:
                 break
+        if matched_val:
+            fin_kpis[k_lbl] = matched_val
 
     if not items:
         return [], "", {}
@@ -390,6 +486,8 @@ def _extract_quant_targets(sentences: list[tuple[int, str]] | list[str]) -> dict
     for label, pat in patterns:
         for item in sentences:
             pg, s = item if isinstance(item, tuple) else (0, item)
+            if _is_admin_disclosure_noise(s.lower()):
+                continue
             m = re.search(pat, s, flags=re.IGNORECASE)
             if m:
                 raw_val = next((g for g in m.groups() if g), "")
@@ -599,7 +697,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v5::{url.strip()}"
+    cache_key = f"pdf_story_v6::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:

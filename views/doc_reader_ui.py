@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 import streamlit as st
@@ -120,7 +121,7 @@ def render_autonomous_doc_reader(
         )
         st.caption(
             f"Tone breakdown: **{res.get('tone', '—')}** · "
-            f"Grounded strictly in PDF text (`{res.get('pages_read', 0)}/{res.get('total_pages', 0)}` pages with `[p. X]` citations)"
+            f"Grounded strictly in PDF text (**{res.get('pages_read', 0)}/{res.get('total_pages', 0)}** pages with **[p. X]** citations)"
         )
 
         targets = res.get("targets", {})
@@ -168,26 +169,51 @@ def render_autonomous_doc_reader(
                     st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
 
         if res.get("key_numbers"):
-            with st.expander(f"Key Financial Figures & Context ({len(res['key_numbers'])})"):
+            with st.expander(f"Key Financial Figures & Context ({len(res['key_numbers'])})", expanded=True):
                 fin_kpis = res.get("fin_kpis") or {}
                 if fin_kpis:
                     k_cols = st.columns(len(fin_kpis))
                     for idx, (klbl, kval) in enumerate(fin_kpis.items()):
                         k_cols[idx].metric(klbl, kval)
                 if res.get("key_numbers_story"):
-                    st.info(res["key_numbers_story"])
-                last_topic = None
+                    st.markdown(
+                        f"<div style='background:#F8F7F4; border-left:3px solid #B89348; padding:0.65rem 0.9rem; margin:0.4rem 0 0.75rem 0; color:#0F172A; font-size:0.9rem; line-height:1.5;'>{html.escape(res['key_numbers_story'])}</div>",
+                        unsafe_allow_html=True,
+                    )
+
+                rows_html: list[str] = []
                 for kn in res["key_numbers"]:
                     if isinstance(kn, dict):
-                        t_name = kn.get("topic", "Revenue & Growth")
-                        if t_name != last_topic:
-                            st.markdown(f"**{t_name}**")
-                            last_topic = t_name
-                        badge = f" `{kn['badges']}`" if kn.get("badges") else ""
-                        pg_tag = f" `[{kn['page']}]`" if kn.get("page") else ""
-                        st.markdown(f"- {badge}{pg_tag} {kn.get('story', '')}" if (badge or pg_tag) else f"- {kn.get('story', '')}")
+                        cat_txt = html.escape(str(kn.get("topic", "Financials")))
+                        fig_txt = html.escape(str(kn.get("badges", "—") or "—"))
+                        ctx_txt = html.escape(str(kn.get("story", "")))
+                        pg_txt = html.escape(str(kn.get("page", "—") or "—"))
                     else:
-                        st.write(f"• {kn}")
+                        cat_txt = "Financials"
+                        fig_txt = "—"
+                        ctx_txt = html.escape(str(kn))
+                        pg_txt = "—"
+                    rows_html.append(
+                        f"<tr style='border-bottom:1px solid #E5E7EB; vertical-align:top;'>"
+                        f"<td style='padding:0.55rem 0.6rem; font-weight:600; color:#14213D; width:19%;'>{cat_txt}</td>"
+                        f"<td style='padding:0.55rem 0.6rem; font-weight:600; color:#0F172A; width:22%;'>{fig_txt}</td>"
+                        f"<td style='padding:0.55rem 0.6rem; color:#0F172A; line-height:1.45; width:51%;'>{ctx_txt}</td>"
+                        f"<td style='padding:0.55rem 0.6rem; color:#334155; text-align:right; white-space:nowrap; width:8%;'>{pg_txt}</td>"
+                        f"</tr>"
+                    )
+
+                st.markdown(
+                    "<table style='width:100%; border-collapse:collapse; background:#FFFFFF; border:1px solid #E2DFD7; font-size:0.86rem; color:#0F172A;'>"
+                    "<thead><tr style='background:#F8F7F4; border-bottom:1.5px solid #D6D3CD; text-align:left; font-size:0.74rem; text-transform:uppercase; letter-spacing:0.04em; color:#334155;'>"
+                    "<th style='padding:0.5rem 0.6rem;'>Category</th>"
+                    "<th style='padding:0.5rem 0.6rem;'>Key Figure(s)</th>"
+                    "<th style='padding:0.5rem 0.6rem;'>What Changed (Company Context)</th>"
+                    "<th style='padding:0.5rem 0.6rem; text-align:right;'>Page</th>"
+                    "</tr></thead><tbody>"
+                    + "".join(rows_html)
+                    + "</tbody></table>",
+                    unsafe_allow_html=True,
+                )
 
         kw = st.text_input(
             "Search inside cleaned transcript / report text",
