@@ -716,33 +716,64 @@ class ScreenerClient:
             "tables": tables,
         }
 
+    @staticmethod
+    def _has_populated_ratios(parsed: dict[str, Any] | None) -> bool:
+        if not isinstance(parsed, dict):
+            return False
+        top = parsed.get("top_ratios") or {}
+        has_mcap = parse_number(top.get("Market Cap")) is not None
+        has_cmp = parse_number(top.get("Current Price")) is not None
+        has_pe = parse_number(top.get("Stock P/E")) is not None
+        return has_mcap or has_cmp or has_pe
+
     def fetch_company_page(
         self, url_path: str, force_refresh: bool = False, cache_only: bool = False
     ) -> dict[str, Any]:
-        """Fetch & parse a Screener company page, falling back to standalone if consolidated is empty."""
+        """Fetch & parse a Screener company page, falling back to standalone if consolidated lacks P&L or ratios."""
         clean_path = url_path if url_path.startswith("/") else f"/{url_path}"
         if not clean_path.endswith("/"):
             clean_path += "/"
 
+        standalone_path = clean_path.replace("/consolidated/", "/") if "/consolidated/" in clean_path else clean_path
         cache_key = f"company::{clean_path}"
+        standalone_key = f"company::{standalone_path}"
+
         if cache_only:
-            return self.cache.get(cache_key, max_age_hours=None) or {}
+            cached = self.cache.get(cache_key, max_age_hours=None)
+            if cached and (self._has_populated_ratios(cached) or standalone_path == clean_path):
+                return cached
+            if standalone_path != clean_path:
+                s_cached = self.cache.get(standalone_key, max_age_hours=None)
+                if s_cached:
+                    return s_cached
+            return cached or {}
+
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=12.0)
             if cached:
-                return cached
+                pl_c = (cached.get("tables") or {}).get("profit-loss", {}).get("rows", [])
+                if (pl_c and self._has_populated_ratios(cached)) or standalone_path == clean_path:
+                    return cached
+                if standalone_path != clean_path:
+                    s_cached = self.cache.get(standalone_key, max_age_hours=12.0)
+                    if s_cached and self._has_populated_ratios(s_cached):
+                        return s_cached
 
         resp = self._get(f"{BASE_URL}{clean_path}")
         parsed = self._parse_company_html(resp.text, clean_path)
 
-        # If consolidated page lacks P&L or Balance Sheet data, fallback to standalone
+        # Fallback to standalone whenever consolidated lacks P&L rows OR top ratios (e.g. TEAMTECH)
         pl_rows = parsed["tables"].get("profit-loss", {}).get("rows", [])
-        if not pl_rows and "/consolidated/" in clean_path:
-            standalone_path = clean_path.replace("/consolidated/", "/")
-            s_resp = self._get(f"{BASE_URL}{standalone_path}")
-            s_parsed = self._parse_company_html(s_resp.text, standalone_path)
-            if s_parsed["tables"].get("profit-loss", {}).get("rows"):
-                parsed = s_parsed
+        if standalone_path != clean_path and (not pl_rows or not self._has_populated_ratios(parsed)):
+            try:
+                s_resp = self._get(f"{BASE_URL}{standalone_path}")
+                s_parsed = self._parse_company_html(s_resp.text, standalone_path)
+                s_pl = s_parsed["tables"].get("profit-loss", {}).get("rows", [])
+                if self._has_populated_ratios(s_parsed) or (s_pl and not pl_rows):
+                    parsed = s_parsed
+                    self.cache.set(standalone_key, "company", parsed)
+            except Exception:
+                pass
 
         self.cache.set(cache_key, "company", parsed)
         return parsed

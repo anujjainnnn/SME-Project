@@ -124,6 +124,33 @@ st.markdown(
     [data-testid="stDataFrameResizable"] {
         resize: none !important;
     }
+    /* Refined aesthetic KPI & metric cards (prevents oversized text & ellipsis clipping) */
+    [data-testid="stMetric"] {
+        background: #FAF9F6;
+        border: 1px solid #EAE7DF;
+        border-radius: 8px;
+        padding: 0.52rem 0.68rem;
+    }
+    [data-testid="stMetricLabel"] p,
+    [data-testid="stMetricLabel"] {
+        font-size: 0.72rem !important;
+        font-weight: 500 !important;
+        color: #64748B !important;
+        margin-bottom: 0.12rem !important;
+    }
+    [data-testid="stMetricValue"],
+    [data-testid="stMetricValue"] > div {
+        font-size: 1.15rem !important;
+        font-weight: 600 !important;
+        color: #14213D !important;
+        line-height: 1.25 !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
+    }
+    [data-testid="stMetricDelta"] {
+        font-size: 0.70rem !important;
+        margin-top: 0.12rem !important;
+    }
     /* Fixed editorial table styling */
     .ft-hdr {
         background: #F8F7F4;

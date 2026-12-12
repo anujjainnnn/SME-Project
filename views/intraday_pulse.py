@@ -163,7 +163,8 @@ def render() -> None:
                 page_size=10,
             )
             if c_sym:
-                u_item = UniverseStock(screener_id="", symbol=c_sym, name=c_sym, url_path=f"/company/{c_sym}/consolidated/", exchange_board="NSE-SME")
+                uni_ref = next((u for u in client.fetch_universe("Both (NSE Emerge + BSE SME)") if u.symbol.upper() == c_sym.upper()), None)
+                u_item = uni_ref or UniverseStock(screener_id="", symbol=c_sym, name=c_sym, url_path=f"/company/{c_sym}/consolidated/", exchange_board="NSE-SME")
                 with st.spinner(f"Loading Screener dossier for {c_sym}..."):
                     b = scan_single_company(client, u_item)
                 render_screener_dossier(client=client, bundle=b, watchlist_store=WatchlistStore(), key_prefix="intra_dos")

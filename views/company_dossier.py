@@ -314,15 +314,50 @@ def render_screener_dossier(
     key_prefix: str = "dos",
 ) -> None:
     """Render a complete Screener.in-style company dossier (ratios, chart, pros/cons, financials, peers, concalls)."""
+    # Auto-heal stale session bundles cached from an empty /consolidated/ page (e.g. TEAMTECH)
+    if (
+        bundle.fundamental.market_cap_cr is None
+        and "/consolidated/" in (bundle.url_path or "")
+    ):
+        try:
+            from sme_scanner.models import UniverseStock
+            from sme_scanner.scorer import scan_single_company
+
+            healed = scan_single_company(
+                client,
+                UniverseStock(
+                    screener_id=bundle.screener_id,
+                    symbol=bundle.symbol,
+                    name=bundle.name,
+                    url_path=bundle.url_path.replace("/consolidated/", "/"),
+                    exchange_board=bundle.exchange_board,
+                ),
+            )
+            if healed.fundamental.market_cap_cr is not None or healed.fundamental.pe is not None:
+                bundle = healed
+                if "scanned_bundles" in st.session_state:
+                    st.session_state["scanned_bundles"][bundle.symbol] = healed
+        except Exception:
+            pass
+
     f = bundle.fundamental
     t = bundle.technical
     tf = round(f.fundamental_score * funda_weight + t.technical_score * (1.0 - funda_weight), 1)
+    disp_sym = resolve_display_symbol(bundle.symbol)
 
     with st.container(border=True):
         # Header Bar
         h1, h2, h3 = st.columns([3.2, 1, 1])
         with h1:
-            st.markdown(f"## {bundle.name} (`{resolve_display_symbol(bundle.symbol)}`)")
+            st.markdown(
+                f"""
+                <div style="display:flex; align-items:baseline; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.2rem;">
+                    <span style="font-size:1.42rem; font-weight:700; color:#14213D; line-height:1.2;">{bundle.name}</span>
+                    <span style="background:#F1F5F9; color:#334155; border:1px solid #E2E8F0; border-radius:4px; padding:0.1rem 0.45rem; font-size:0.78rem; font-weight:600; letter-spacing:0.03em;">{disp_sym}</span>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
             st.caption(
                 f"{bundle.exchange_board} ({f.exchange_tag or 'SME'}) · "
                 f"Sector: **{f.sector or '—'}** / {f.industry or '—'} · "

@@ -234,12 +234,17 @@ def evaluate_canslim_audit(
     m_pass = market_snapshot.regime_label == "Confirmed Uptrend"
     sme_idx_30d_proxy = 0.0  # benchmark baseline if 30d index series not fetched
 
+    try:
+        uni_map = {u.symbol.upper(): u for u in client.fetch_universe("Both (NSE Emerge + BSE SME)")}
+    except Exception:
+        uni_map = {}
+
     for idx, row in enumerate(subset, start=1):
         sym = row["Symbol"]
         if progress_cb:
             progress_cb(idx / len(subset), f"CANSLIM audit {idx}/{len(subset)}: {sym}")
 
-        u_item = UniverseStock(
+        u_item = uni_map.get(sym.upper()) or UniverseStock(
             screener_id="",
             symbol=sym,
             name=sym,
