@@ -429,7 +429,7 @@ def _prefilter_universe(
     for u in universe:
         if u.market_cap_cr is not None and (u.market_cap_cr < min_mcap or u.market_cap_cr > max_mcap):
             continue
-        if min_roce > -100 and (u.roce_pct is None or u.roce_pct < min_roce):
+        if min_roce > -100 and u.roce_pct is not None and u.roce_pct < min_roce:
             continue
         if max_pe < 500 and u.pe is not None and (u.pe <= 0 or u.pe > max_pe):
             continue
@@ -618,19 +618,50 @@ def render() -> None:
     # Prominent Quick Audit Bar right on the main canvas
     with st.container(border=True):
         a1, a2, a3, a4, a5, a6 = st.columns([1.1, 0.85, 0.85, 0.8, 0.75, 2.05])
+        with a5:
+            st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
+            audit_all_flag = st.checkbox(
+                "Audit All",
+                value=False,
+                help="Queue EVERY remaining un-audited SME across the full universe (ignores Batch Size & Pre-Filters).",
+            )
         pre_sort = a1.selectbox(
             "Audit Priority",
             ["ROCE %", "Qtr Profit Growth %", "Qtr Sales Growth %", "Market Cap", "Default"],
             help="Controls ONLY the queue order for fetching un-audited SMEs in the next batch (does not change already-audited data or sidebar pass/fail rules).",
         )
-        pre_roce = a2.number_input("Pre Min ROCE %", -100.0, 60.0, 12.0, 2.0, help="Skip fetching SMEs whose Screener ROCE % is below this floor (set to -100 to include all).")
-        pre_mcap = a3.number_input("Pre Min MCap (Cr)", 0.0, 10000.0, 25.0, 25.0, help="Skip fetching tiny companies below this Market Cap in ₹ Cr.")
-        scan_n = a4.number_input("Batch Size", 5, max(1000, len(universe)), 50, 25, help="How many remaining un-audited SMEs to fetch in one click.")
-        with a5:
-            st.markdown("<div style='height:1.55rem'></div>", unsafe_allow_html=True)
-            audit_all_flag = st.checkbox("Audit All", value=False, help="Audit all remaining un-audited SMEs matching pre-filters (set ROCE=-100 & MCap=0 for every SME).")
+        pre_roce = a2.number_input(
+            "Pre Min ROCE %",
+            -100.0,
+            60.0,
+            12.0,
+            2.0,
+            disabled=audit_all_flag,
+            help="Skip fetching SMEs whose Screener ROCE % is below this floor (new IPOs without ROCE yet are still included).",
+        )
+        pre_mcap = a3.number_input(
+            "Pre Min MCap (Cr)",
+            0.0,
+            10000.0,
+            25.0,
+            25.0,
+            disabled=audit_all_flag,
+            help="Skip fetching tiny companies below this Market Cap in ₹ Cr.",
+        )
+        scan_n = a4.number_input(
+            "Batch Size",
+            5,
+            max(1000, len(universe)),
+            50,
+            25,
+            disabled=audit_all_flag,
+            help="How many remaining un-audited SMEs (including new daily IPOs) to fetch in one click.",
+        )
 
-        pre_matches = _prefilter_universe(universe, pre_mcap, 50000.0, pre_roce, 500.0, pre_sort)
+        if audit_all_flag:
+            pre_matches = _prefilter_universe(universe, 0.0, 50000.0, -100.0, 500.0, pre_sort)
+        else:
+            pre_matches = _prefilter_universe(universe, pre_mcap, 50000.0, pre_roce, 500.0, pre_sort)
         pending_matches = [u for u in pre_matches if u.symbol not in bundles]
         target_batch = pending_matches if audit_all_flag else pending_matches[: int(scan_n)]
 
@@ -640,7 +671,7 @@ def render() -> None:
                 "Background Audit Running…"
                 if bg_state.running
                 else (
-                    f"Run Deep Audit ({len(target_batch)} Remaining)"
+                    (f"Run Deep Audit (All {len(target_batch)} Remaining)" if audit_all_flag else f"Run Deep Audit ({len(target_batch)} Remaining)")
                     if pending_matches
                     else "All Matching SMEs Audited ✓"
                 )
@@ -658,9 +689,10 @@ def render() -> None:
                 width="stretch",
                 help="Re-fetch live prices and Screener data for already-audited stocks in background.",
             )
+        scope_lbl = f"All **{len(pre_matches)}** universe SMEs" if audit_all_flag else f"**{len(pre_matches)}** match pre-filters (incl. new IPOs)"
         st.caption(
-            f"**Audit Queue:** **{len(pre_matches)}** match pre-filters · **{len(pre_matches) - len(pending_matches)}** already audited · **{len(pending_matches)}** remaining. "
-            f"`Audit Priority` picks which **{len(target_batch)}** remaining SMEs run next (runs in background — safe to switch pages!)."
+            f"**Audit Queue:** {scope_lbl} · **{len(pre_matches) - len(pending_matches)}** already audited · **{len(pending_matches)}** remaining. "
+            f"`Audit Priority` picks which **{len(target_batch)}** un-audited SMEs run next (runs in background — safe to switch pages!)."
         )
 
     if bg_state.running:
