@@ -148,6 +148,27 @@ st.markdown(
         border-bottom: 1px solid #F1EFEA;
         margin: 0.08rem 0 0.14rem 0;
     }
+    /* Clickable sort headers on fixed editorial tables */
+    [class*="st-key-"][class*="_hdr_"] button {
+        background: #F8F7F4 !important;
+        color: #475569 !important;
+        border: none !important;
+        border-top: 1px solid #E2DFD7 !important;
+        border-bottom: 1.5px solid #D6D3CD !important;
+        border-radius: 0 !important;
+        font-size: 0.72rem !important;
+        font-weight: 600 !important;
+        text-transform: uppercase !important;
+        letter-spacing: 0.03em !important;
+        padding: 0.36rem 0.25rem !important;
+        min-height: 0 !important;
+        box-shadow: none !important;
+        white-space: nowrap !important;
+    }
+    [class*="st-key-"][class*="_hdr_"] button:hover {
+        background: #EFECE5 !important;
+        color: #14213D !important;
+    }
     button[data-testid="stBaseButton-tertiary"] {
         padding: 0.12rem 0.25rem !important;
         min-height: 0 !important;

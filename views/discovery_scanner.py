@@ -27,7 +27,7 @@ from sme_scanner.scorer import (
 )
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from views.company_dossier import render_screener_dossier, show_clean_chart
-from views.fixed_table import render_fixed_clickable_table
+from views.fixed_table import apply_fixed_table_sort, render_fixed_clickable_table
 
 
 @st.cache_resource
@@ -246,6 +246,10 @@ def _apply_table_filter_bar(
         key=f"{key_prefix}_sort_by",
         label_visibility="collapsed",
     )
+    prev_sort_key = f"{key_prefix}_prev_sort_by"
+    if prev_sort_key in st.session_state and st.session_state[prev_sort_key] != sort_col:
+        st.session_state.pop(f"{key_prefix}_fixed_tbl_sort_col", None)
+    st.session_state[prev_sort_key] = sort_col
 
     filter_lbl = f"Filters ({active_cnt})" if active_cnt else "Filters"
     avail_industries = sorted(x for x in df["Industry"].dropna().unique().tolist() if str(x).strip() and str(x).strip() != "-") if "Industry" in df.columns else []
@@ -728,8 +732,6 @@ def render() -> None:
                 pbar_ind.empty()
                 st.rerun()
 
-            u_view = _enrich_visible_industries(client, u_view, universe, page_size=10)
-            st.caption("Click any company name below to open everything about that stock (Screener ratios, chart, financials, peers & concalls).")
             uni_cols_spec = [
                 {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Company", "weight": 2.0, "fmt": "str", "align": "left"},
@@ -744,6 +746,9 @@ def render() -> None:
                 {"key": "NP Qtr (₹ Cr)", "label": "PAT Qtr", "weight": 0.7, "fmt": "1f", "align": "right"},
                 {"key": "Qtr Profit Var %", "label": "PAT YoY", "weight": 0.8, "fmt": "signed_pct", "align": "right"},
             ]
+            u_view = apply_fixed_table_sort(u_view, "uni_fixed_tbl", uni_cols_spec)
+            u_view = _enrich_visible_industries(client, u_view, universe, page_size=10)
+            st.caption("Click any column header to sort (A–Z / High–Low), or click any company name to inspect its full Screener dossier.")
             clicked_sym = render_fixed_clickable_table(
                 df=u_view,
                 columns=uni_cols_spec,
