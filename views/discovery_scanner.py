@@ -350,7 +350,7 @@ def _enrich_visible_industries(
     universe: list[UniverseStock],
     page_size: int = 10,
 ) -> pd.DataFrame:
-    """Fetch and cache Screener Industry for the currently visible page rows if missing."""
+    """Fill missing Industry names for visible rows strictly from SQLite cache (never blocks UI sorting)."""
     if u_view.empty:
         return u_view
     total_pages = max(1, (len(u_view) + page_size - 1) // page_size)
@@ -367,20 +367,21 @@ def _enrich_visible_industries(
 
     uni_by_sym = {u.symbol: u for u in universe}
     updates: dict[str, str] = {}
-    with st.spinner(f"Loading industry names for {len(missing_indices)} visible SMEs..."):
-        for idx in missing_indices:
-            sym = str(u_view.at[idx, "Symbol"])
-            u_obj = uni_by_sym.get(sym)
-            if not u_obj:
+    for idx in missing_indices:
+        sym = str(u_view.at[idx, "Symbol"])
+        u_obj = uni_by_sym.get(sym)
+        if not u_obj:
+            continue
+        try:
+            page = client.fetch_company_page(u_obj.url_path, cache_only=True)
+            if not page:
                 continue
-            try:
-                page = client.fetch_company_page(u_obj.url_path)
-                ind_val = str(page.get("industry") or page.get("sector") or "").strip()
-                if ind_val:
-                    u_view.at[idx, "Industry"] = ind_val
-                    updates[sym] = ind_val
-            except Exception:
-                pass
+            ind_val = str(page.get("industry") or page.get("sector") or "").strip()
+            if ind_val:
+                u_view.at[idx, "Industry"] = ind_val
+                updates[sym] = ind_val
+        except Exception:
+            pass
     if updates:
         client.save_symbol_industry_map(updates)
     return u_view
@@ -1166,7 +1167,7 @@ def render() -> None:
             _hydrate_cached_bundles(client, wl_universe)
 
             wl_df = _universe_to_df(wl_universe, bundles, industry_map=industry_map)
-            # Fill missing CMP/MCap/P/E/ROCE/Industry from lightweight cached/page lookup ONLY for visible page (no full audit!)
+            # Fill missing CMP/MCap/P/E/ROCE/Industry strictly from SQLite cache during render (never blocks sorting)
             if not wl_df.empty:
                 total_wp = max(1, (len(wl_df) + 9) // 10)
                 cur_wp = max(1, min(int(st.session_state.get("wl_fixed_tbl_page", 1)), total_wp))
@@ -1178,7 +1179,9 @@ def render() -> None:
                     needs_info = pd.isna(wl_df.at[r_idx, "CMP (₹)"]) or not str(wl_df.at[r_idx, "Industry"] or "").strip()
                     if needs_info and r_sym in wl_by_sym:
                         try:
-                            pg = client.fetch_company_page(wl_by_sym[r_sym].url_path)
+                            pg = client.fetch_company_page(wl_by_sym[r_sym].url_path, cache_only=True)
+                            if not pg:
+                                continue
                             top = pg.get("top_ratios", {})
                             from sme_scanner.screener_client import parse_number
                             if pd.isna(wl_df.at[r_idx, "CMP (₹)"]):
@@ -1214,6 +1217,35 @@ def render() -> None:
             )
             if clear_wl_clicked:
                 watchlist_store.clear_all()
+                st.rerun()
+
+            missing_wl_syms = [
+                str(wl_df.at[idx, "Symbol"])
+                for idx in range(len(wl_df))
+                if pd.isna(wl_df.at[idx, "CMP (₹)"]) or not str(wl_df.at[idx, "Industry"] or "").strip()
+            ]
+            if missing_wl_syms and st.button(
+                f"Fetch Missing Watchlist Info ({len(missing_wl_syms)} stocks)",
+                key="wl_fetch_missing_btn",
+                help="Fetch Screener ratios & industry names for Watchlist stocks not yet cached (no deep chart audit).",
+            ):
+                wl_by_sym = {u.symbol: u for u in wl_universe}
+                prog_wl = st.progress(0.0, text="Loading Screener ratios for Watchlist...")
+                ind_updates: dict[str, str] = {}
+                for i_m, sym_m in enumerate(missing_wl_syms, start=1):
+                    u_m = wl_by_sym.get(sym_m)
+                    if u_m:
+                        try:
+                            pg = client.fetch_company_page(u_m.url_path)
+                            ind_v = str(pg.get("industry") or pg.get("sector") or "").strip()
+                            if ind_v:
+                                ind_updates[sym_m] = ind_v
+                        except Exception:
+                            pass
+                    prog_wl.progress(i_m / len(missing_wl_syms), text=f"Loaded {i_m}/{len(missing_wl_syms)}: {sym_m}")
+                if ind_updates:
+                    client.save_symbol_industry_map(ind_updates)
+                prog_wl.empty()
                 st.rerun()
 
             st.caption("Click any company name below to open its full Screener dossier.")
