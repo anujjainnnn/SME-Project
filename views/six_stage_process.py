@@ -46,6 +46,39 @@ def _memo_store() -> ResearchMemoStore:
     return ResearchMemoStore(path="data/research_memos.json")
 
 
+def _resolve_cash_eq_cr(client: ScreenerClient, bundle: Any) -> float | None:
+    """Resolve Cash Equivalents (₹ Cr) from Screener's Other Assets schedule."""
+    if not getattr(bundle, "screener_id", ""):
+        return None
+    try:
+        oa_sched = client.fetch_schedule_breakdown(bundle.screener_id, "balance-sheet", "Other Assets")
+        for sub_name, sub_map in oa_sched.items():
+            if "cash" in sub_name.lower():
+                vals = [v for v in sub_map.values() if v is not None]
+                if vals:
+                    return float(vals[-1])
+                break
+    except Exception:
+        return None
+    return None
+
+
+def _sync_audited_to_discovery(client: ScreenerClient, bundles_list: list[Any]) -> None:
+    """Share Research Process audited SMEs with Discovery's session & persistent SQLite cache."""
+    if not bundles_list:
+        return
+    if "scanned_bundles" not in st.session_state:
+        st.session_state["scanned_bundles"] = {}
+    new_syms: list[str] = []
+    for b in bundles_list:
+        st.session_state["scanned_bundles"][b.symbol] = b
+        new_syms.append(b.symbol)
+    saved = client.cache.get("audited_symbols_set", max_age_hours=None)
+    cur = {str(s) for s in saved} if isinstance(saved, list) else set()
+    cur.update(s for s in new_syms if s)
+    client.cache.set("audited_symbols_set", "state", sorted(cur))
+
+
 def _init_state() -> None:
     defaults: dict[str, Any] = {
         "rp_universe": [],
@@ -230,17 +263,22 @@ def render() -> None:
                 reverse=True,
             )
             batch = survivors[: int(max_scan)]
+            newly_audited: list[Any] = []
             for idx, item in enumerate(batch, start=1):
                 prog.progress(0.4 + 0.6 * (idx / max(len(batch), 1)), text=f"Auditing {idx}/{len(batch)}: {item.symbol}")
                 try:
                     b = scan_single_company(client, item)
                     st.session_state["rp_bundles"][b.symbol] = b
+                    newly_audited.append(b)
                 except Exception:
                     pass
+            _sync_audited_to_discovery(client, newly_audited)
             prog.empty()
 
+            active_fw = float(st.session_state.get("strat_funda_weight", 0.55))
             df_all = build_scan_dataframe(
-                [st.session_state["rp_bundles"][u.symbol] for u in batch if u.symbol in st.session_state["rp_bundles"]]
+                [st.session_state["rp_bundles"][u.symbol] for u in batch if u.symbol in st.session_state["rp_bundles"]],
+                funda_weight=active_fw,
             )
             if not df_all.empty:
                 m = (
@@ -262,7 +300,8 @@ def render() -> None:
         # Show either Stage 1 shortlist or any audited companies already in session
         short_df = st.session_state["rp_shortlist_df"]
         if short_df.empty and st.session_state["rp_bundles"]:
-            short_df = build_scan_dataframe(list(st.session_state["rp_bundles"].values()))
+            active_fw = float(st.session_state.get("strat_funda_weight", 0.55))
+            short_df = build_scan_dataframe(list(st.session_state["rp_bundles"].values()), funda_weight=active_fw)
 
         if not short_df.empty:
             med_roce = short_df["ROCE %"].dropna().median() if short_df["ROCE %"].notna().any() else None
@@ -308,18 +347,7 @@ def render() -> None:
         st.markdown(f"**Stress-Test Verdict:** `{stress['verdict']}`")
 
         # Resolve cash for EV = MCap + Borrowings - Cash Equivalents
-        cash_eq_cr = None
-        if bundle.screener_id:
-            try:
-                oa_sched = client.fetch_schedule_breakdown(bundle.screener_id, "balance-sheet", "Other Assets")
-                for sub_name, sub_map in oa_sched.items():
-                    if "cash" in sub_name.lower():
-                        vals = [v for v in sub_map.values() if v is not None]
-                        if vals:
-                            cash_eq_cr = float(vals[-1])
-                        break
-            except Exception:
-                cash_eq_cr = None
+        cash_eq_cr = _resolve_cash_eq_cr(client, bundle)
 
         cmp_val = t.cmp if t.cmp is not None else f.cmp
         mcap_val = f.market_cap_cr
@@ -552,27 +580,26 @@ def render() -> None:
     elif active_stage == 6:
         f = bundle.fundamental
         t = bundle.technical
+        stress = compute_stress_test(bundle.raw_tables)
+        cash_eq_cr = _resolve_cash_eq_cr(client, bundle)
         cmp_val = t.cmp or f.cmp or 0.0
         mcap = f.market_cap_cr or 0.0
         pe_cur = f.pe
         implied_eps = (cmp_val / pe_cur) if (cmp_val > 0 and pe_cur and pe_cur > 0) else None
-        pl_rows = bundle.raw_tables.get("profit-loss", {}).get("rows", [])
-        op_row = next((r for r in pl_rows if r["label"].lower().startswith("operating profit")), None)
-        bs_rows = bundle.raw_tables.get("balance-sheet", {}).get("rows", [])
-        borr_row = next((r for r in bs_rows if r["label"].lower().startswith("borrowings")), None)
-        latest_ebitda = next((v for v in reversed(op_row["values"]) if v is not None), None) if op_row else None
-        latest_debt = next((v for v in reversed(borr_row["values"]) if v is not None), 0.0) if borr_row else 0.0
-        ev_cr = (mcap + (latest_debt or 0.0)) if mcap > 0 else None
-        cur_ev_ebitda = round(ev_cr / latest_ebitda, 1) if (ev_cr and latest_ebitda and latest_ebitda > 0) else None
+        latest_ebitda = stress.get("latest_ebitda_cr")
+        latest_debt = stress.get("latest_borrowings_cr") or 0.0
+        net_debt = latest_debt - (cash_eq_cr or 0.0)
+        ev_cr = (mcap + net_debt) if mcap > 0 else None
+        cur_ev_ebitda = round(ev_cr / latest_ebitda, 1) if (ev_cr is not None and latest_ebitda and latest_ebitda > 0) else None
 
         v1, v2, v3, v4 = st.columns(4)
         v1.metric("CMP", f"₹{cmp_val:,.2f}")
         v2.metric("P/E / PEG", f"{pe_cur or '—'} / {f.peg or '—'}")
-        v3.metric("EV / EBITDA", f"{cur_ev_ebitda}x" if cur_ev_ebitda else "—")
+        v3.metric("EV / EBITDA", f"{cur_ev_ebitda}x" if cur_ev_ebitda else "—", help="EV = MCap + Borrowings - Cash Equivalents; EBITDA = TTM Operating Profit (matches Stage 2).")
         v4.metric("20 DEMA / 52W High", f"₹{t.dema20 or '—'} / ₹{t.high_52w or '—'}")
 
         a1, a2, a3, a4 = st.columns(4)
-        exp_pat_gr = a1.slider("Expected 1Y PAT Growth %", -20.0, 80.0, float(min(max(f.profit_cagr_3y_pct or f.profit_growth_ttm_pct or 20.0, 0.0), 60.0)), 2.5)
+        exp_pat_gr = a1.slider("Expected 1Y Earnings / EBITDA Gr %", -20.0, 80.0, float(min(max(f.profit_cagr_3y_pct or f.profit_growth_ttm_pct or 20.0, 0.0), 60.0)), 2.5)
         target_pe = a2.slider("Base Fair Exit P/E", 8.0, 60.0, float(min(max((pe_cur or 25.0) * 0.9, 15.0), 35.0)), 1.0)
         target_ev_ebitda = a3.slider("Base Fair EV/EBITDA", 5.0, 40.0, 15.0, 1.0)
         bear_pe = a4.slider("Downside Stress P/E", 5.0, 35.0, 12.0, 1.0)
@@ -584,7 +611,7 @@ def render() -> None:
             downside_price = round((implied_eps * 0.85) * bear_pe, 2)
             fair_prices.append(pe_fair_price)
         if latest_ebitda and latest_ebitda > 0 and mcap > 0 and cmp_val > 0:
-            fair_mcap = max(0.0, latest_ebitda * (1.0 + exp_pat_gr / 100.0) * target_ev_ebitda - (latest_debt or 0.0))
+            fair_mcap = max(0.0, latest_ebitda * (1.0 + exp_pat_gr / 100.0) * target_ev_ebitda - net_debt)
             ev_fair_price = round(cmp_val * (fair_mcap / mcap), 2)
             fair_prices.append(ev_fair_price)
 
@@ -598,7 +625,6 @@ def render() -> None:
         r3.metric("Triangulated Fair Value", f"₹{triangulated_fair:,.2f}" if triangulated_fair else "—")
         r4.metric("Downside Case", f"₹{downside_price:,.2f}" if downside_price else "—")
 
-        stress = compute_stress_test(bundle.raw_tables)
         if mos_pct is not None and mos_pct >= 15.0 and stress["verdict"] != "FAIL / CAUTION":
             st.success(f"**CONVICTION ZONE** — Margin of Safety: **+{mos_pct}%** (Attractive below ₹{max_attractive_price:,.2f}).")
             verdict_str = "CONVICTION ZONE"

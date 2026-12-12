@@ -539,31 +539,68 @@ def render() -> None:
 
         st.markdown("---")
         st.markdown("### Strategy & Technical Rules")
-        preset_name = st.selectbox("Strategy Preset", list(STRATEGY_PRESETS.keys()))
+        preset_keys = list(STRATEGY_PRESETS.keys())
+        preset_name = st.selectbox("Strategy Preset", preset_keys, key="strat_preset_name")
         base = STRATEGY_PRESETS[preset_name]
-        funda_weight = st.slider("Fundamental Weight", 0.0, 1.0, float(base.funda_weight), 0.05)
 
-        req_dema20 = st.checkbox("Price > 20 DEMA", value=base.require_above_dema20)
-        req_dema200_avail = st.checkbox("Price > 200 DEMA (if data exists)", value=base.require_above_dema200_if_avail)
-        rsi_range = st.slider("RSI (14) Range", 0.0, 100.0, (float(base.rsi_min), float(base.rsi_max)), 1.0)
-        max_high_dist = st.slider("Max % Down from High", 5.0, 100.0, float(base.max_dist_from_high_pct), 5.0)
-        high_ref_mode = st.selectbox("High Reference", ["52W or ATH", "52W High Only", "ATH Only"], index=0)
+        def _sync_preset_to_state(p: StrategyPreset) -> None:
+            st.session_state["strat_funda_weight"] = float(p.funda_weight)
+            st.session_state["strat_req_dema20"] = bool(p.require_above_dema20)
+            st.session_state["strat_req_dema200_avail"] = bool(p.require_above_dema200_if_avail)
+            st.session_state["strat_req_dma50"] = bool(p.require_above_dma50)
+            st.session_state["strat_req_dma200"] = bool(p.require_above_dma200)
+            st.session_state["strat_req_50_gt_200"] = bool(p.require_50_gt_200)
+            st.session_state["strat_rsi_range"] = (float(p.rsi_min), float(p.rsi_max))
+            st.session_state["strat_max_high_dist"] = float(p.max_dist_from_high_pct)
+            st.session_state["strat_high_ref_mode"] = str(p.high_reference_mode)
+            st.session_state["strat_min_mcap"] = float(p.min_market_cap_cr)
+            st.session_state["strat_max_mcap"] = float(p.max_market_cap_cr)
+            st.session_state["strat_min_roce"] = float(p.min_roce_pct)
+            st.session_state["strat_min_roe"] = float(p.min_roe_pct)
+            st.session_state["strat_max_pe"] = float(p.max_pe)
+            st.session_state["strat_max_de"] = float(p.max_debt_to_equity)
+            st.session_state["strat_min_sales_gr"] = float(p.min_sales_growth_pct)
+            st.session_state["strat_min_pat_gr"] = float(p.min_profit_growth_pct)
+            st.session_state["strat_min_prom"] = float(p.min_promoter_pct)
+            st.session_state["strat_min_cfo_pat"] = float(p.min_cfo_to_pat)
+            st.session_state["strat_max_red"] = int(p.max_red_flags)
+            st.session_state["strat_min_turnover"] = float(p.min_avg_turnover_lakhs)
+            st.session_state["strat_min_deliv"] = float(p.min_delivery_20d_pct)
+            st.session_state["strat_min_tf_score"] = float(p.min_techno_funda_score)
+
+        if st.session_state.get("strat_active_preset") != preset_name:
+            _sync_preset_to_state(base)
+            st.session_state["strat_active_preset"] = preset_name
+        st.caption(base.description)
+
+        funda_weight = st.slider("Fundamental Weight", 0.0, 1.0, step=0.05, key="strat_funda_weight")
+
+        req_dema20 = st.checkbox("Price > 20 DEMA", key="strat_req_dema20")
+        req_dema200_avail = st.checkbox("Price > 200 DEMA (if data exists)", key="strat_req_dema200_avail")
+        rsi_range = st.slider("RSI (14) Range", 0.0, 100.0, step=1.0, key="strat_rsi_range")
+        max_high_dist = st.slider("Max % Down from High", 5.0, 100.0, step=5.0, key="strat_max_high_dist")
+        high_ref_mode = st.selectbox("High Reference", ["52W or ATH", "52W High Only", "ATH Only"], key="strat_high_ref_mode")
 
         with st.expander("More Fundamental & Liquidity Filters"):
-            min_mcap = st.number_input("Min Market Cap (₹ Cr)", 0.0, 50000.0, float(base.min_market_cap_cr), 25.0)
-            max_mcap = st.number_input("Max Market Cap (₹ Cr)", 50.0, 50000.0, float(base.max_market_cap_cr), 100.0)
-            min_roce = st.slider("Min ROCE %", -20.0, 50.0, float(base.min_roce_pct), 1.0)
-            min_roe = st.slider("Min ROE %", -20.0, 50.0, float(base.min_roe_pct), 1.0)
-            max_pe = st.slider("Max P/E (500 = off)", 5.0, 500.0, float(base.max_pe), 5.0)
-            max_de = st.slider("Max Debt/Equity (20 = off)", 0.0, 20.0, float(base.max_debt_to_equity), 0.1)
-            min_sales_gr = st.slider("Min Sales Growth % (1Y TTM / 3Y)", -50.0, 100.0, float(base.min_sales_growth_pct), 2.0, help="Uses Screener 1-Year TTM Sales Growth % (falls back to 3-Year CAGR % if TTM is blank).")
-            min_pat_gr = st.slider("Min PAT Growth % (1Y TTM / 3Y)", -50.0, 100.0, float(base.min_profit_growth_pct), 2.0, help="Uses Screener 1-Year TTM Profit Growth % (falls back to 3-Year CAGR % if TTM is blank).")
-            min_prom = st.slider("Min Promoter Holding %", 0.0, 80.0, float(base.min_promoter_pct), 5.0)
-            min_cfo_pat = st.slider("Min CFO / PAT", -2.0, 2.0, float(base.min_cfo_to_pat), 0.1)
-            max_red = st.slider("Max SME Red Flags", 0, 10, int(base.max_red_flags), 1)
-            min_turnover = st.slider("Min 20D Turnover (₹L)", 0.0, 200.0, float(base.min_avg_turnover_lakhs), 5.0)
-            min_deliv = st.slider("Min 20D Delivery %", 0.0, 90.0, float(base.min_delivery_20d_pct), 5.0)
-            min_tf_score = st.slider("Min Techno-Funda Score", 0.0, 95.0, float(base.min_techno_funda_score), 5.0)
+            st.caption("DMA Trend Filters (used by CANSLIM preset; optional otherwise)")
+            req_dma50 = st.checkbox("Price > 50 DMA", key="strat_req_dma50")
+            req_dma200 = st.checkbox("Price > 200 DMA (strict)", key="strat_req_dma200")
+            req_50_200 = st.checkbox("50 DMA > 200 DMA (Golden Stack)", key="strat_req_50_200")
+            st.markdown("---")
+            min_mcap = st.number_input("Min Market Cap (₹ Cr)", 0.0, 50000.0, step=25.0, key="strat_min_mcap")
+            max_mcap = st.number_input("Max Market Cap (₹ Cr)", 50.0, 50000.0, step=100.0, key="strat_max_mcap")
+            min_roce = st.slider("Min ROCE % (-100 = off)", -100.0, 50.0, step=1.0, key="strat_min_roce")
+            min_roe = st.slider("Min ROE % (-100 = off)", -100.0, 50.0, step=1.0, key="strat_min_roe")
+            max_pe = st.slider("Max P/E (500 = off)", 5.0, 500.0, step=5.0, key="strat_max_pe")
+            max_de = st.slider("Max Debt/Equity (20 = off)", 0.0, 20.0, step=0.1, key="strat_max_de")
+            min_sales_gr = st.slider("Min Sales Growth % (-100 = off)", -100.0, 100.0, step=2.0, key="strat_min_sales_gr", help="Uses Screener 1-Year TTM Sales Growth % (falls back to 3-Year CAGR % if TTM is blank). Set -100 to turn off.")
+            min_pat_gr = st.slider("Min PAT Growth % (-100 = off)", -100.0, 100.0, step=2.0, key="strat_min_pat_gr", help="Uses Screener 1-Year TTM Profit Growth % (falls back to 3-Year CAGR % if TTM is blank). Set -100 to turn off.")
+            min_prom = st.slider("Min Promoter Holding %", 0.0, 80.0, step=5.0, key="strat_min_prom")
+            min_cfo_pat = st.slider("Min CFO / PAT (-10 = off)", -10.0, 2.0, step=0.1, key="strat_min_cfo_pat")
+            max_red = st.slider("Max SME Red Flags", 0, 10, step=1, key="strat_max_red")
+            min_turnover = st.slider("Min 20D Turnover (₹L)", 0.0, 200.0, step=5.0, key="strat_min_turnover")
+            min_deliv = st.slider("Min 20D Delivery %", 0.0, 90.0, step=5.0, key="strat_min_deliv")
+            min_tf_score = st.slider("Min Techno-Funda Score", 0.0, 95.0, step=5.0, key="strat_min_tf_score")
 
         custom_preset = StrategyPreset(
             name=preset_name,
@@ -582,9 +619,9 @@ def render() -> None:
             max_red_flags=max_red,
             require_above_dema20=req_dema20,
             require_above_dema200_if_avail=req_dema200_avail,
-            require_above_dma50=base.require_above_dma50,
-            require_above_dma200=base.require_above_dma200,
-            require_50_gt_200=base.require_50_gt_200,
+            require_above_dma50=req_dma50,
+            require_above_dma200=req_dma200,
+            require_50_gt_200=req_50_200,
             rsi_min=rsi_range[0],
             rsi_max=rsi_range[1],
             max_dist_from_high_pct=max_high_dist,
@@ -841,19 +878,22 @@ def render() -> None:
             else:
                 st.caption("Click any company name below to open its full Screener dossier.")
                 lead_cols_spec = [
-                    {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
-                    {"key": "Company", "label": "Company", "weight": 2.1, "fmt": "str", "align": "left"},
-                    {"key": "Techno-Funda", "label": "Score", "weight": 0.65, "fmt": "1f", "align": "right"},
-                    {"key": "Grade", "label": "Grd", "weight": 0.45, "fmt": "str", "align": "left"},
-                    {"key": "Setup", "label": "Setup", "weight": 1.25, "fmt": "str", "align": "left"},
-                    {"key": "CMP (₹)", "label": "CMP", "weight": 0.75, "fmt": "rs", "align": "right"},
-                    {"key": "ROCE %", "label": "ROCE", "weight": 0.65, "fmt": "pct", "align": "right"},
-                    {"key": "D/E", "label": "D/E", "weight": 0.55, "fmt": "1f", "align": "right"},
-                    {"key": "CFO/PAT", "label": "CFO/PAT", "weight": 0.7, "fmt": "1f", "align": "right"},
-                    {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
-                    {"key": "RSI (14)", "label": "RSI", "weight": 0.55, "fmt": "1f", "align": "right"},
-                    {"key": "From 52W High %", "label": "52W High", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
-                    {"key": "Red Flags", "label": "Flags", "weight": 0.5, "fmt": "int", "align": "right"},
+                    {"key": "Ticker", "label": "Symbol", "weight": 0.8, "fmt": "str", "align": "left"},
+                    {"key": "Company", "label": "Company", "weight": 1.85, "fmt": "str", "align": "left"},
+                    {"key": "Techno-Funda", "label": "Score", "weight": 0.6, "fmt": "1f", "align": "right"},
+                    {"key": "Funda Score", "label": "F Sc", "weight": 0.55, "fmt": "1f", "align": "right"},
+                    {"key": "Tech Score", "label": "T Sc", "weight": 0.55, "fmt": "1f", "align": "right"},
+                    {"key": "Grade", "label": "Grd", "weight": 0.42, "fmt": "str", "align": "left"},
+                    {"key": "Setup", "label": "Setup", "weight": 1.15, "fmt": "str", "align": "left"},
+                    {"key": "CMP (₹)", "label": "CMP", "weight": 0.7, "fmt": "rs", "align": "right"},
+                    {"key": "ROCE %", "label": "ROCE", "weight": 0.6, "fmt": "pct", "align": "right"},
+                    {"key": "CFO/PAT", "label": "CFO/PAT", "weight": 0.65, "fmt": "1f", "align": "right"},
+                    {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.72, "fmt": "signed_pct", "align": "right"},
+                    {"key": "vs 200DEMA %", "label": "200 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
+                    {"key": "RSI (14)", "label": "RSI", "weight": 0.52, "fmt": "1f", "align": "right"},
+                    {"key": "From 52W High %", "label": "52W High", "weight": 0.72, "fmt": "signed_pct", "align": "right"},
+                    {"key": "From ATH %", "label": "ATH %", "weight": 0.68, "fmt": "signed_pct", "align": "right"},
+                    {"key": "Red Flags", "label": "Flags", "weight": 0.48, "fmt": "int", "align": "right"},
                 ]
                 clicked_lead = render_fixed_clickable_table(
                     df=view_df,
@@ -1248,8 +1288,18 @@ def render() -> None:
                 ),
             )
             if clear_wl_clicked:
-                watchlist_store.clear_all()
-                st.rerun()
+                st.session_state["wl_confirm_clear"] = True
+            if st.session_state.get("wl_confirm_clear"):
+                with st.container(border=True):
+                    cw_msg, cw_yes, cw_no = st.columns([2.6, 1.0, 0.8])
+                    cw_msg.warning(f"Clear all **{len(wl_items)}** stocks from your Watchlist? This cannot be undone.")
+                    if cw_yes.button("Yes, Clear All", type="primary", key="wl_confirm_yes", width="stretch"):
+                        watchlist_store.clear_all()
+                        st.session_state["wl_confirm_clear"] = False
+                        st.rerun()
+                    if cw_no.button("Cancel", key="wl_confirm_no", width="stretch"):
+                        st.session_state["wl_confirm_clear"] = False
+                        st.rerun()
 
             missing_wl_syms = [
                 str(wl_df.at[idx, "Symbol"])
