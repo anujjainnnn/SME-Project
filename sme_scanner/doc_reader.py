@@ -196,70 +196,143 @@ def _top_sentences(
     return picked
 
 
+_ADMIN_NOISE_KW = (
+    "disclosure",
+    "consideration",
+    "regulation 30",
+    "pursuant to",
+    "allotment",
+    "preferential",
+    "incorporation",
+    "authorized capital",
+    "authorised capital",
+    "related party",
+    "remuneration",
+    "sitting fee",
+    "corporate social responsibility",
+    "gratuity",
+    "stamp duty",
+    "postal ballot",
+    "statutory auditor",
+    "secretarial auditor",
+    "escrow",
+    "arbitration",
+    "pledge of shares",
+)
+
+_OPERATING_OVERRIDE_KW = ("revenue", "ebitda", "operating profit", "net profit", "pat margin", "opm", "order book")
+
+
+def _is_admin_disclosure_noise(low: str) -> bool:
+    """Reject legal/administrative disclosure sentences unless they directly report operating P&L metrics."""
+    if not any(k in low for k in _ADMIN_NOISE_KW) and " csr " not in f" {low} ":
+        return False
+    # Never allow consideration/allotment/remuneration/sitting fee disclosures through
+    if any(k in low for k in ("consideration", "allotment", "preferential", "sitting fee", "remuneration", "postal ballot", "stamp duty")):
+        return True
+    return not any(k in low for k in _OPERATING_OVERRIDE_KW)
+
+
 def _extract_financial_figure_stories(
-    sentences: list[tuple[int, str]] | list[str], limit: int = 8
-) -> tuple[list[dict[str, str]], str]:
-    """Turn complete sentences containing ₹ Cr/Lakhs figures into verified page-cited storyline items."""
+    sentences: list[tuple[int, str]] | list[str], limit: int = 10
+) -> tuple[list[dict[str, str]], str, dict[str, str]]:
+    """Extract only relevant P&L, growth, margin, guidance, capex, and ratio stories (excluding legal/admin noise)."""
     cur_pat = re.compile(
         r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh|mn|billion)",
         flags=re.IGNORECASE,
     )
-    pct_pat = re.compile(r"[+\-]?\d+(?:\.\d+)?\s*%")
+    pct_pat = re.compile(r"(?<![\d\-])[+\-]?\d+(?:\.\d+)?(?:\s*(?:\-|to)\s*\d+(?:\.\d+)?)?\s*%")
+    ratio_pat = re.compile(r"\b\d+(?:\.\d+)?\s*(?:x|days)\b", flags=re.IGNORECASE)
 
-    def _classify_topic(low: str) -> str:
-        if any(k in low for k in ("order book", "orderbook", "tender", "contract", "backlog", "pipeline")):
-            return "Order Book & Pipeline"
-        if any(k in low for k in ("capex", "expansion", "plant", "machinery", "facility", "commission", "greenfield", "brownfield")):
-            return "Capex & Expansion"
-        if any(k in low for k in ("margin", "opm", "ebitda", "pat", "net profit", "bps")):
-            return "Margins & Profitability"
-        if any(k in low for k in ("debt", "borrowing", "working capital", "receivable", "debtor", "inventory", "cash")):
-            return "Balance Sheet & Working Capital"
-        if any(k in low for k in ("revenue", "sales", "turnover", "standalone", "consolidated", "subsidiary", "h1", "q1", "q2", "q3", "q4", "fy")):
-            return "Revenue & Consolidation"
-        return "Financial Highlight"
+    # Classify by most specific metric first (Guidance/Capex/EBITDA/PAT before broad Revenue/YoY),
+    # while preserving investor display priority (1: Revenue -> 2: EBITDA -> 3: PAT -> 4: Guidance -> 5: Capex -> 6: Ratios).
+    classify_order: list[tuple[int, str, tuple[str, ...]]] = [
+        (4, "Guidance & Order Book", ("guidance", "guided", "target", "outlook", "order book", "orderbook", "backlog", "pipeline", "unexecuted order")),
+        (5, "Capex & Capacity Utilization", ("capex", "capital expenditure", "capacity", "utilization", "utilisation", "commissioning", "greenfield", "brownfield")),
+        (3, "PAT & Profitability Ratios", ("pat ", "pat(", "net profit", "net margin", "profit after tax", "eps", "earnings per share")),
+        (2, "EBITDA & Operating Margins", ("ebitda", "opm", "operating profit", "operating margin", "gross margin", "contribution margin", "margin", "bps")),
+        (1, "Revenue & Growth", ("revenue", "sales", "turnover", "top-line", "topline", "realisation", "realization")),
+        (6, "Balance Sheet, Cash & Return Ratios", ("roce", "roe", "debt", "net cash", "borrowing", "cfo", "operating cash", "free cash", "working capital", "debtor", "receivable", "cash conversion")),
+    ]
 
-    scored: list[tuple[int, int, str]] = []
+    def _classify_bucket(low: str) -> tuple[int, str] | None:
+        padded = f" {low} "
+        for prio, name, kws in classify_order:
+            if any(k in padded for k in kws):
+                return prio, name
+        return None
+
+    scored: list[tuple[int, int, int, str, str]] = []
     for item in sentences:
         pg, s = item if isinstance(item, tuple) else (0, item)
-        cur_hits = cur_pat.findall(s)
-        if not cur_hits:
-            continue
         low = s.lower()
+        if _is_admin_disclosure_noise(low):
+            continue
+        bucket = _classify_bucket(low)
+        if not bucket:
+            continue
+        cur_hits = cur_pat.findall(s)
         pct_hits = pct_pat.findall(s)
-        score = len(cur_hits) * 3 + len(pct_hits) * 2
-        if any(k in low for k in ("up from", "compared", "versus", "yoy", "cagr", "margin", "revenue", "ebitda", "pat", "order", "capex")):
-            score += 2
-        scored.append((score, pg, s))
+        ratio_hits = ratio_pat.findall(s)
+        if not (cur_hits or pct_hits or ratio_hits):
+            continue
+        prio, topic = bucket
+        score = len(cur_hits) * 3 + len(pct_hits) * 2 + len(ratio_hits) * 2
+        if any(k in low for k in ("revenue", "ebitda", "pat", "net profit", "roce", "roe", "margin", "yoy", "cagr", "guidance")):
+            score += 3
+        scored.append((prio, -score, pg, topic, s))
 
-    scored.sort(key=lambda x: x[0], reverse=True)
+    # Sort first by business priority (Revenue -> EBITDA -> PAT -> Guidance/Order Book -> Capex -> Ratios), then richness
+    scored.sort(key=lambda x: (x[0], x[1], x[2]))
     items: list[dict[str, str]] = []
     seen_prefix: list[str] = []
-    for _, pg, s in scored:
+    per_bucket_cap: dict[str, int] = {}
+    for _, _, pg, topic, s in scored:
+        if per_bucket_cap.get(topic, 0) >= 2:
+            continue
         norm = s[:60].lower()
         if any(norm in x for x in seen_prefix):
             continue
         seen_prefix.append(norm)
+        per_bucket_cap[topic] = per_bucket_cap.get(topic, 0) + 1
         cur_hits = [re.sub(r"\s+", " ", h).strip() for h in cur_pat.findall(s)]
         pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
-        badges = ", ".join((cur_hits + pct_hits)[:4])
-        topic = _classify_topic(s.lower())
+        rat_hits = [re.sub(r"\s+", " ", h).strip() for h in ratio_pat.findall(s)]
+        badges = ", ".join((cur_hits + pct_hits + rat_hits)[:4])
         page_lbl = f"p. {pg}" if pg > 0 else ""
         items.append({"topic": topic, "badges": badges, "page": page_lbl, "story": s})
         if len(items) >= limit:
             break
 
-    if not items:
-        return [], ""
+    # Extract concise P&L KPI snapshot strictly from the filtered operational sentences
+    fin_kpis: dict[str, str] = {}
+    kpi_patterns = [
+        ("Revenue", rf"(?:revenue|sales|turnover)\b[^.\n]{{0,35}}?({cur_pat.pattern})"),
+        ("Rev Growth", rf"(?:revenue|sales|top[\s\-]*line)\b[^.\n]{{0,55}}?({pct_pat.pattern})"),
+        ("EBITDA", rf"(?:ebitda|operating\s*profit)\b[^.\n]{{0,30}}?({cur_pat.pattern})"),
+        ("EBITDA Margin", rf"(?:ebitda\s*margin|opm|operating\s*margin)\b[^.\n]{{0,30}}?({pct_pat.pattern})"),
+        ("PAT", rf"(?:\bpat\b|net\s*profit|profit\s*after\s*tax)\b[^.\n]{{0,45}}?({cur_pat.pattern})"),
+        ("ROCE / ROE", rf"\b(?:roce|roe)\b[^.\n]{{0,20}}?({pct_pat.pattern})"),
+    ]
+    for k_lbl, k_pat in kpi_patterns:
+        for it in items:
+            m = re.search(k_pat, it["story"], flags=re.IGNORECASE)
+            if m:
+                raw_v = m.group(1) if m.lastindex else m.group(0)
+                clean_v = re.sub(r"\s+", " ", raw_v).strip()
+                if not re.search(r"\d", clean_v):
+                    continue
+                fin_kpis[k_lbl] = f"{clean_v} ({it['page']})" if it["page"] else clean_v
+                break
 
-    summary = "Directly from the PDF disclosures: " + " ".join(
-        it["story"].rstrip(".") + (f" ({it['page']})." if it["page"] else ".")
-        for it in items[:2]
-    )
-    if len(items) > 2:
-        topics_tail = ", ".join(dict.fromkeys(it["topic"] for it in items[2:]))
-        summary += f" Additional PDF figures cover **{topics_tail}**."
-    return items, summary
+    if not items:
+        return [], "", {}
+
+    lead_topics = []
+    for it in items[:3]:
+        lead_topics.append(it["story"].rstrip(".") + (f" ({it['page']})." if it["page"] else "."))
+    summary = "Operational & P&L storyline from the PDF: " + " ".join(lead_topics)
+    return items, summary, fin_kpis
 
 
 def _optional_gemini_summary(grounded_text: str, doc_title: str) -> str | None:
@@ -459,6 +532,7 @@ def extract_pdf_highlights(
             "risks": [],
             "key_numbers": [],
             "key_numbers_story": "",
+            "fin_kpis": {},
             "targets": {},
             "executive_story": "",
             "story_chapters": [],
@@ -472,7 +546,7 @@ def extract_pdf_highlights(
     order_demand = _top_sentences(page_sentences, ORDER_DEMAND_KW, limit=6, seen=seen)
     capex = _top_sentences(page_sentences, CAPEX_KW, limit=5, seen=seen)
     risks = _top_sentences(page_sentences, RISK_KW, limit=5, seen=seen)
-    key_numbers, key_numbers_story = _extract_financial_figure_stories(page_sentences, limit=8)
+    key_numbers, key_numbers_story, fin_kpis = _extract_financial_figure_stories(page_sentences, limit=10)
     targets = _extract_quant_targets(page_sentences)
 
     low_all = full_text.lower()
@@ -508,6 +582,7 @@ def extract_pdf_highlights(
         "risks": risks,
         "key_numbers": key_numbers,
         "key_numbers_story": key_numbers_story,
+        "fin_kpis": fin_kpis,
         "targets": targets,
         "executive_story": executive_story,
         "story_chapters": story_chapters,
@@ -524,7 +599,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v4::{url.strip()}"
+    cache_key = f"pdf_story_v5::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:

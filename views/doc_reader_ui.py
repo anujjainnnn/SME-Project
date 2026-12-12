@@ -169,13 +169,23 @@ def render_autonomous_doc_reader(
 
         if res.get("key_numbers"):
             with st.expander(f"Key Financial Figures & Context ({len(res['key_numbers'])})"):
+                fin_kpis = res.get("fin_kpis") or {}
+                if fin_kpis:
+                    k_cols = st.columns(len(fin_kpis))
+                    for idx, (klbl, kval) in enumerate(fin_kpis.items()):
+                        k_cols[idx].metric(klbl, kval)
                 if res.get("key_numbers_story"):
                     st.info(res["key_numbers_story"])
+                last_topic = None
                 for kn in res["key_numbers"]:
                     if isinstance(kn, dict):
+                        t_name = kn.get("topic", "Revenue & Growth")
+                        if t_name != last_topic:
+                            st.markdown(f"**{t_name}**")
+                            last_topic = t_name
                         badge = f" `{kn['badges']}`" if kn.get("badges") else ""
                         pg_tag = f" `[{kn['page']}]`" if kn.get("page") else ""
-                        st.markdown(f"**{kn.get('topic', 'Highlight')}**{badge}{pg_tag} — {kn.get('story', '')}")
+                        st.markdown(f"- {badge}{pg_tag} {kn.get('story', '')}" if (badge or pg_tag) else f"- {kn.get('story', '')}")
                     else:
                         st.write(f"• {kn}")
 
