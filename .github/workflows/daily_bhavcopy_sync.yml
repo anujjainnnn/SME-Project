@@ -32,7 +32,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add sme_scanner/sme_snapshot.json sme_scanner/bse_scrip_map.json
+          git add sme_scanner/sme_snapshot.json sme_scanner/bse_scrip_map.json sme_scanner/audited_snapshot.json.gz
           if git diff --cached --quiet; then
             echo "No Bhavcopy changes to commit."
           else

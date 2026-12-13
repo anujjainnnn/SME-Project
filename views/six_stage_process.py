@@ -16,7 +16,12 @@ from sme_scanner.research_pipeline import (
     compute_stress_test,
     fetch_research_context,
 )
-from sme_scanner.scorer import build_scan_dataframe, resolve_display_symbol, scan_single_company
+from sme_scanner.scorer import (
+    build_scan_dataframe,
+    ensure_full_bundle,
+    resolve_display_symbol,
+    scan_single_company,
+)
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from sme_scanner.storyline import (
     build_financial_storyline,
@@ -195,6 +200,15 @@ def render() -> None:
         return
 
     if bundle is not None and active_stage >= 2:
+        if not bundle.raw_tables or not bundle.chart_df_records:
+            with st.spinner(f"Hydrating Screener tables for {bundle.symbol}..."):
+                try:
+                    bundle = ensure_full_bundle(client, bundle)
+                    st.session_state["rp_bundles"][bundle.symbol] = bundle
+                    if "scanned_bundles" in st.session_state:
+                        st.session_state["scanned_bundles"][bundle.symbol] = bundle
+                except Exception:
+                    pass
         f = bundle.fundamental
         t = bundle.technical
         with st.container(border=True):

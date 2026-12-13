@@ -22,6 +22,7 @@ from sme_scanner.scorer import (
     apply_scanner_filters,
     build_scan_dataframe,
     build_tradingview_watchlist_text,
+    load_bundled_audited_snapshot,
     resolve_display_symbol,
     scan_single_company,
 )
@@ -105,18 +106,34 @@ def _mark_audited_symbols(client: ScreenerClient, symbols: list[str] | set[str])
 
 
 def _hydrate_cached_bundles(client: ScreenerClient, universe: list[UniverseStock]) -> None:
-    """Load audited companies from SQLite cache without scanning un-audited symbols on every boot."""
+    """Load pre-audited bundled snapshot + local SQLite cached companies instantaneously on boot."""
     bundles = st.session_state["scanned_bundles"]
+
+    # 1. Hydrate from bundled GitHub-synced pre-audit snapshot (survives Streamlit Cloud sleep!)
+    try:
+        _, snap_bundles = load_bundled_audited_snapshot()
+        for sym, b in snap_bundles.items():
+            if sym not in bundles:
+                bundles[sym] = b
+    except Exception:
+        pass
+
+    # 2. Layer any fresh/local SQLite-cached audits on top (preserving full raw_tables & charts)
     audited_set = _load_audited_symbols(client)
     if not audited_set:
         return
     for item in universe:
-        if item.symbol in bundles or item.symbol not in audited_set:
+        if item.symbol not in audited_set:
+            continue
+        existing = bundles.get(item.symbol)
+        if existing is not None and existing.raw_tables and existing.chart_df_records:
             continue
         try:
-            bundles[item.symbol] = scan_single_company(
-                client, item, force_refresh=False, cache_only=True
-            )
+            pg_cached = client.fetch_company_page(item.url_path, cache_only=True)
+            if pg_cached:
+                bundles[item.symbol] = scan_single_company(
+                    client, item, force_refresh=False, cache_only=True
+                )
         except Exception:
             pass
 
@@ -617,6 +634,11 @@ def render() -> None:
         if meta.get("nse_date") or meta.get("bse_date"):
             st.caption(
                 f"Auto Bhavcopy: **NSE {meta.get('nse_date') or '—'}** · **BSE {meta.get('bse_date') or '—'}**"
+            )
+        audit_meta, _ = load_bundled_audited_snapshot()
+        if audit_meta.get("count"):
+            st.caption(
+                f"Pre-Audited Seed: **{audit_meta['count']} SMEs** ({audit_meta.get('generated_at') or 'cached'})"
             )
         custom_url = ""
         if source == "Custom Screener.in URL":

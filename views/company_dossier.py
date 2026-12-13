@@ -13,7 +13,12 @@ import streamlit as st
 
 from sme_scanner.models import CompanyFullData
 from sme_scanner.research_pipeline import fetch_research_context
-from sme_scanner.scorer import WatchlistStore, resolve_display_symbol
+from sme_scanner.scorer import (
+    WatchlistStore,
+    ensure_full_bundle,
+    resolve_display_symbol,
+    scan_single_company,
+)
 from sme_scanner.screener_client import BASE_URL, ScreenerClient
 from sme_scanner.storyline import build_financial_storyline
 from sme_scanner.technical import compute_technical_dataframe
@@ -314,6 +319,20 @@ def render_screener_dossier(
     key_prefix: str = "dos",
 ) -> None:
     """Render a complete Screener.in-style company dossier (ratios, chart, pros/cons, financials, peers, concalls)."""
+    # Hydrate full raw tables & daily chart if bundle came from lightweight bundled snapshot
+    if not bundle.raw_tables or not bundle.chart_df_records:
+        try:
+            with st.spinner(f"Loading Screener tables & daily chart for {bundle.name}..."):
+                hydrated = ensure_full_bundle(client, bundle)
+            if hydrated.raw_tables or hydrated.chart_df_records:
+                bundle = hydrated
+                if "scanned_bundles" in st.session_state:
+                    st.session_state["scanned_bundles"][bundle.symbol] = hydrated
+                if "rp_bundles" in st.session_state and bundle.symbol in st.session_state["rp_bundles"]:
+                    st.session_state["rp_bundles"][bundle.symbol] = hydrated
+        except Exception:
+            pass
+
     # Auto-heal stale session bundles cached from an empty /consolidated/ page (e.g. TEAMTECH)
     if (
         bundle.fundamental.market_cap_cr is None
@@ -321,7 +340,6 @@ def render_screener_dossier(
     ):
         try:
             from sme_scanner.models import UniverseStock
-            from sme_scanner.scorer import scan_single_company
 
             healed = scan_single_company(
                 client,

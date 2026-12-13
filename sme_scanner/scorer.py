@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import re
+from dataclasses import asdict
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -12,7 +14,13 @@ from typing import Any
 import pandas as pd
 
 from .fundamental import analyze_fundamentals
-from .models import CompanyFullData, StrategyPreset, UniverseStock
+from .models import (
+    CompanyFullData,
+    FundamentalMetrics,
+    StrategyPreset,
+    TechnicalMetrics,
+    UniverseStock,
+)
 from .screener_client import BASE_URL, ScreenerClient
 from .technical import analyze_technicals
 
@@ -71,6 +79,82 @@ def scan_single_company(
         technical=tech,
         fetched_at=datetime.now().strftime("%Y-%m-%d %H:%M"),
     )
+
+
+def serialize_light_bundle(b: CompanyFullData) -> dict[str, Any]:
+    """Serialize CompanyFullData without raw tables/daily chart bars for compact GitHub persistence."""
+    return {
+        "screener_id": b.screener_id,
+        "symbol": b.symbol,
+        "name": b.name,
+        "url_path": b.url_path,
+        "exchange_board": b.exchange_board,
+        "fundamental": asdict(b.fundamental),
+        "technical": asdict(b.technical),
+        "fetched_at": b.fetched_at,
+    }
+
+
+def deserialize_light_bundle(rec: dict[str, Any]) -> CompanyFullData:
+    """Reconstruct a light CompanyFullData object from bundled audited_snapshot.json.gz."""
+    f_raw = rec.get("fundamental") or {}
+    t_raw = rec.get("technical") or {}
+    return CompanyFullData(
+        screener_id=str(rec.get("screener_id") or ""),
+        symbol=str(rec.get("symbol") or ""),
+        name=str(rec.get("name") or ""),
+        url_path=str(rec.get("url_path") or ""),
+        exchange_board=str(rec.get("exchange_board") or "SME"),
+        raw_tables={},
+        chart_df_records=[],
+        fundamental=FundamentalMetrics(**f_raw),
+        technical=TechnicalMetrics(**t_raw),
+        fetched_at=str(rec.get("fetched_at") or ""),
+    )
+
+
+@lru_cache(maxsize=2)
+def _load_audited_gz_by_mtime(
+    path_str: str, mtime: float
+) -> tuple[dict[str, Any], dict[str, CompanyFullData]]:
+    _ = mtime
+    raw = json.loads(gzip.decompress(Path(path_str).read_bytes()).decode("utf-8"))
+    meta = {
+        "generated_at": str(raw.get("generated_at") or ""),
+        "count": int(raw.get("count") or 0),
+    }
+    bundles: dict[str, CompanyFullData] = {}
+    for rec in raw.get("items", []):
+        b = deserialize_light_bundle(rec)
+        if b.symbol:
+            bundles[b.symbol] = b
+    meta["count"] = len(bundles)
+    return meta, bundles
+
+
+def load_bundled_audited_snapshot() -> tuple[dict[str, Any], dict[str, CompanyFullData]]:
+    """Load bundled pre-audited SME Techno-Funda scores so cloud sleep never resets Deep-Audited to 0."""
+    bundled = Path(__file__).with_name("audited_snapshot.json.gz")
+    if not bundled.exists():
+        return {"generated_at": "", "count": 0}, {}
+    try:
+        return _load_audited_gz_by_mtime(str(bundled), bundled.stat().st_mtime)
+    except Exception:
+        return {"generated_at": "", "count": 0}, {}
+
+
+def ensure_full_bundle(client: ScreenerClient, bundle: CompanyFullData) -> CompanyFullData:
+    """Hydrate raw Screener tables & 365D chart records for a lightweight pre-audited bundle on demand."""
+    if bundle.raw_tables and bundle.chart_df_records:
+        return bundle
+    u_item = UniverseStock(
+        screener_id=bundle.screener_id,
+        symbol=bundle.symbol,
+        name=bundle.name,
+        url_path=bundle.url_path or f"/company/{bundle.symbol}/",
+        exchange_board=bundle.exchange_board,
+    )
+    return scan_single_company(client, u_item, chart_days=365, force_refresh=False)
 
 
 def build_scan_dataframe(
