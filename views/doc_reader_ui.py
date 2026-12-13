@@ -130,12 +130,46 @@ def render_autonomous_doc_reader(
             for idx, (lbl, val) in enumerate(targets.items()):
                 t_cols[idx].metric(lbl, val)
 
-        # Executive Storyline Brief (either Gemini synthesis or cohesive multi-pillar synthesis)
+        # Executive Storyline Brief + compact small-text Financial Table inside the SAME box
         exec_story = res.get("ai_summary") or res.get("executive_story")
-        if exec_story:
+        key_nums = res.get("key_numbers") or []
+        if exec_story or key_nums:
             with st.container(border=True):
                 st.markdown('<div class="suite-eyebrow" style="margin-bottom:0.2rem;">CONCALL &amp; REPORT STORYLINE BRIEF</div>', unsafe_allow_html=True)
-                st.markdown(exec_story)
+                if exec_story:
+                    st.markdown(exec_story)
+                if key_nums:
+                    mini_rows: list[str] = []
+                    for kn in key_nums[:6]:
+                        if not isinstance(kn, dict):
+                            continue
+                        cat_txt = html.escape(str(kn.get("topic", "Financials")))
+                        fig_txt = html.escape(str(kn.get("badges", "—") or "—"))
+                        ctx_txt = html.escape(str(kn.get("story", "")))
+                        pg_txt = html.escape(str(kn.get("page", "—") or "—"))
+                        mini_rows.append(
+                            f"<tr style='border-bottom:1px solid #ECEAE3; vertical-align:top;'>"
+                            f"<td style='padding:0.32rem 0.45rem; font-weight:600; color:#14213D; width:19%;'>{cat_txt}</td>"
+                            f"<td style='padding:0.32rem 0.45rem; font-weight:600; color:#0F172A; width:22%;'>{fig_txt}</td>"
+                            f"<td style='padding:0.32rem 0.45rem; color:#334155; line-height:1.38; width:51%;'>{ctx_txt}</td>"
+                            f"<td style='padding:0.32rem 0.45rem; color:#64748B; text-align:right; white-space:nowrap; width:8%;'>{pg_txt}</td>"
+                            f"</tr>"
+                        )
+                    if mini_rows:
+                        st.markdown(
+                            "<div style='margin-top:0.55rem;'>"
+                            "<div style='font-size:0.70rem; font-weight:600; letter-spacing:0.06em; text-transform:uppercase; color:#64748B; margin-bottom:0.25rem;'>Key Figures At A Glance</div>"
+                            "<table style='width:100%; border-collapse:collapse; background:#FFFFFF; border:1px solid #E2DFD7; font-size:0.76rem; color:#0F172A;'>"
+                            "<thead><tr style='background:#F8F7F4; border-bottom:1px solid #D6D3CD; text-align:left; font-size:0.68rem; text-transform:uppercase; letter-spacing:0.04em; color:#475569;'>"
+                            "<th style='padding:0.35rem 0.45rem;'>Metric</th>"
+                            "<th style='padding:0.35rem 0.45rem;'>Key Figure(s)</th>"
+                            "<th style='padding:0.35rem 0.45rem;'>Filing Context</th>"
+                            "<th style='padding:0.35rem 0.45rem; text-align:right;'>Page</th>"
+                            "</tr></thead>"
+                            f"<tbody>{''.join(mini_rows)}</tbody>"
+                            "</table></div>",
+                            unsafe_allow_html=True,
+                        )
 
         chapters = res.get("story_chapters") or []
         if chapters:
@@ -169,17 +203,12 @@ def render_autonomous_doc_reader(
                     st.markdown(f'<div class="flag-red">{s}</div>', unsafe_allow_html=True)
 
         if res.get("key_numbers"):
-            with st.expander(f"Key Financial Figures & Context ({len(res['key_numbers'])})", expanded=True):
+            with st.expander(f"All Extracted Financial Figures & Context ({len(res['key_numbers'])})", expanded=False):
                 fin_kpis = res.get("fin_kpis") or {}
                 if fin_kpis:
                     k_cols = st.columns(len(fin_kpis))
                     for idx, (klbl, kval) in enumerate(fin_kpis.items()):
                         k_cols[idx].metric(klbl, kval)
-                if res.get("key_numbers_story"):
-                    st.markdown(
-                        f"<div style='background:#F8F7F4; border-left:3px solid #B89348; padding:0.65rem 0.9rem; margin:0.4rem 0 0.75rem 0; color:#0F172A; font-size:0.9rem; line-height:1.5;'>{html.escape(res['key_numbers_story'])}</div>",
-                        unsafe_allow_html=True,
-                    )
 
                 rows_html: list[str] = []
                 for kn in res["key_numbers"]:
@@ -195,19 +224,19 @@ def render_autonomous_doc_reader(
                         pg_txt = "—"
                     rows_html.append(
                         f"<tr style='border-bottom:1px solid #E5E7EB; vertical-align:top;'>"
-                        f"<td style='padding:0.55rem 0.6rem; font-weight:600; color:#14213D; width:19%;'>{cat_txt}</td>"
-                        f"<td style='padding:0.55rem 0.6rem; font-weight:600; color:#0F172A; width:22%;'>{fig_txt}</td>"
-                        f"<td style='padding:0.55rem 0.6rem; color:#0F172A; line-height:1.45; width:51%;'>{ctx_txt}</td>"
-                        f"<td style='padding:0.55rem 0.6rem; color:#334155; text-align:right; white-space:nowrap; width:8%;'>{pg_txt}</td>"
+                        f"<td style='padding:0.42rem 0.55rem; font-weight:600; color:#14213D; width:19%;'>{cat_txt}</td>"
+                        f"<td style='padding:0.42rem 0.55rem; font-weight:600; color:#0F172A; width:22%;'>{fig_txt}</td>"
+                        f"<td style='padding:0.42rem 0.55rem; color:#0F172A; line-height:1.4; width:51%;'>{ctx_txt}</td>"
+                        f"<td style='padding:0.42rem 0.55rem; color:#334155; text-align:right; white-space:nowrap; width:8%;'>{pg_txt}</td>"
                         f"</tr>"
                     )
 
                 st.markdown(
-                    "<table style='width:100%; border-collapse:collapse; background:#FFFFFF; border:1px solid #E2DFD7; font-size:0.86rem; color:#0F172A;'>"
-                    "<thead><tr style='background:#F8F7F4; border-bottom:1.5px solid #D6D3CD; text-align:left; font-size:0.74rem; text-transform:uppercase; letter-spacing:0.04em; color:#334155;'>"
-                    "<th style='padding:0.5rem 0.6rem;'>Category</th>"
-                    "<th style='padding:0.5rem 0.6rem;'>Key Figure(s)</th>"
-                    "<th style='padding:0.5rem 0.6rem;'>What Changed (Company Context)</th>"
+                    "<table style='width:100%; border-collapse:collapse; background:#FFFFFF; border:1px solid #E2DFD7; font-size:0.78rem; color:#0F172A;'>"
+                    "<thead><tr style='background:#F8F7F4; border-bottom:1.5px solid #D6D3CD; text-align:left; font-size:0.70rem; text-transform:uppercase; letter-spacing:0.04em; color:#334155;'>"
+                    "<th style='padding:0.42rem 0.55rem;'>Category</th>"
+                    "<th style='padding:0.42rem 0.55rem;'>Key Figure(s)</th>"
+                    "<th style='padding:0.42rem 0.55rem;'>What Changed (Company Context)</th>"
                     "<th style='padding:0.5rem 0.6rem; text-align:right;'>Page</th>"
                     "</tr></thead><tbody>"
                     + "".join(rows_html)

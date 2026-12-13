@@ -82,10 +82,16 @@ def _clean_pdf_text(raw_text: str) -> str:
                 "dear sir/madam", "dear sir / madam", "pursuant to regulation",
                 "yours faithfully", "company secretary", "compliance officer",
                 "strictly private & confidential", "safe harbor", "sub.:", "ref.:",
+                "without warranty", "provided \"as is\"", "timeliness or completeness",
+                "for information purposes only", "not an offer or solicitation",
             )
         ):
             continue
-        # Strip inline running annual-report section banners & footers without discarding preceding revenue/EBITDA text
+        # Preserve paragraph breaks around short Title-Case slide headings ("India's Fastest-Growing...")
+        if len(ln.split()) <= 8 and not ln.endswith((".", ",", ";", ":", "?", "!")) and sum(ch.isdigit() for ch in ln) <= 2:
+            if not re.match(r"^(?:investor\s+presentation|q[1-4]\s+fy\d{2}|h[12]\s+fy\d{2})\b", low):
+                ln = "\n" + ln + "\n"
+        # Strip inline running annual-report & slide deck footers
         ln = re.sub(
             r"\b(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW)\b(?:\s+(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW))*\s*(?:\d{1,3}\s*)?(?:[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?)?",
             " ",
@@ -93,7 +99,8 @@ def _clean_pdf_text(raw_text: str) -> str:
             flags=re.IGNORECASE,
         )
         ln = re.sub(r"\b\d{0,3}\s*[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?\b", " ", ln)
-        ln = re.sub(r"\s+", " ", ln).strip()
+        ln = re.sub(r"\bInvestor\s+Presentation\s*[:\-]\s*(?:H[12]|Q[1-4]|FY)\s*\d{2,4}(?:\s+\d{1,3})?\b", " ", ln, flags=re.IGNORECASE)
+        ln = "\n" + re.sub(r"[ \t]+", " ", ln).strip() + "\n" if (ln.startswith("\n") and ln.endswith("\n")) else re.sub(r"[ \t]+", " ", ln).strip()
         if not ln:
             continue
         # Drop table-of-contents dot-leaders and pure numeric rows
@@ -144,6 +151,19 @@ def _is_analyst_question(s: str) -> bool:
     return bool(_QA_QUESTION_RE.search(s.strip()))
 
 
+def _is_slide_table_dump(c: str) -> bool:
+    """Reject flattened multi-column PPT chart/table label dumps from narrative prose."""
+    period_hits = re.findall(r"\b(?:H[12]\s*FY\d{2}|Q[1-4]\s*FY\d{2}|FY\d{2})\b", c, flags=re.IGNORECASE)
+    if len(period_hits) >= 3:
+        return True
+    num_hits = re.findall(r"[+\-]?\d[\d,]*(?:\.\d+)?\s*%?", c)
+    if len(num_hits) >= 6 and len(re.findall(r"\b(?:is|was|were|are|has|have|had|will|grew|achieved|increased|expanded|supported|stood)\b", c.lower())) == 0:
+        return True
+    if len(num_hits) >= 7 and c.count(",") + c.count(";") < 2:
+        return True
+    return False
+
+
 _DANGLING_END_RE = re.compile(
     r"\b(?:of|and|or|the|a|an|in|on|at|to|for|from|by|with|between|including|per|vs)\.$",
     flags=re.IGNORECASE,
@@ -163,12 +183,15 @@ def _is_complete_prose_sentence(c: str) -> bool:
         return False
     if _DANGLING_END_RE.search(c):
         return False
+    if _is_slide_table_dump(c):
+        return False
     low = c.lower()
     if any(
         skip in low
         for skip in (
             "sebi (", "registered office", "cin:", "disclaimer", "this presentation",
-            "safe harbor", "no representation or warranty", "audit committee",
+            "safe harbor", "no representation or warranty", "without warranty",
+            "provided \"as is\"", "timeliness or completeness", "audit committee",
             "yours faithfully", "dear sir", "submitting herewith",
         )
     ):
@@ -199,7 +222,7 @@ def _split_sentences(text: str) -> list[str]:
 
 def _score_sentence(s: str, keywords: tuple[str, ...]) -> int:
     low = s.lower()
-    score = sum(2 for kw in keywords if kw in low)
+    score = sum(2 for kw in keywords if re.search(rf"\b{re.escape(kw)}\b", low))
     if re.search(r"(\d+(?:\.\d+)?\s*%|\b(?:rs\.?|₹)\s*\d+|\bcr\b|\bcrore\b)", low):
         score += 2
     return score
@@ -371,7 +394,8 @@ def _extract_financial_figure_stories(
 ) -> tuple[list[dict[str, str]], str, dict[str, str]]:
     """Extract only authoritative company P&L, growth, margin, guidance, capex, and ratio stories."""
     cur_pat = re.compile(
-        r"(?:(?:₹|rs\.?|inr)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:lakh\s+crores?|lakh\s+cr|crores|crore|cr|lakhs|lakh|mn|billion)\b",
+        r"(?:(?:₹|rs\.?|inr)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:lakh\s+crores?|lakh\s+cr|crores|crore|cr|lakhs|lakh|mn|billion)\b"
+        r"(?!\s*(?:units?|pcs|pieces|shares|equity|cameras?|customers?|dealers?|distributors?|retailers?|stores?|employees?|tonnes?|sq\.?\s*ft))",
         flags=re.IGNORECASE,
     )
     pct_pat = re.compile(
@@ -515,11 +539,7 @@ def _extract_financial_figure_stories(
     if not items:
         return [], "", {}
 
-    lead_topics = []
-    for it in items[:3]:
-        lead_topics.append(it["story"].rstrip(".") + (f" ({it['page']})." if it["page"] else "."))
-    summary = "Operational & P&L storyline from the PDF: " + " ".join(lead_topics)
-    return items, summary, fin_kpis
+    return items, "", fin_kpis
 
 
 def _optional_gemini_summary(grounded_text: str, doc_title: str) -> str | None:
@@ -788,7 +808,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v7::{url.strip()}"
+    cache_key = f"pdf_story_v8::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:
