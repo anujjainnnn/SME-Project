@@ -113,9 +113,35 @@ def _clean_pdf_text(raw_text: str) -> str:
 def _clean_sentence(s: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"^(?:[\-\*\u2022]+|\d+[.)]|[IVX]{1,4})\s+(?=[A-Za-z₹])", "", s).strip()
+    # Strip spoken concall filler openings ("So, as I mentioned, ...", "Like, earlier...")
+    for _ in range(2):
+        s_next = re.sub(
+            r"^(?:(?:so|like|well|okay|ok|actually|basically|right|yes|yeah|sure|obviously|frankly)\b[,\s]+|(?:as\s+i\s+mentioned|i\s+mean|you\s+know|to\s+be\s+honest)\b[,\s]+)",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        if s_next == s or len(s_next) < 25:
+            break
+        s = s_next
     if s and s[0].islower():
         s = s[0].upper() + s[1:]
     return s
+
+
+_QA_QUESTION_RE = re.compile(
+    r"(?:"
+    r"\?$"
+    r"|^(?:so\s+)?(?:the\s+)?(?:first|second|third|next|last|my|one)\s+question\b"
+    r"|\b(?:can you|could you|would you|will you|do you|are you looking for|what is the|by,\s*what time|am i right|is that right|is that correct)\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_analyst_question(s: str) -> bool:
+    """Detect analyst Q&A questions or question-intro chatter so only management disclosures remain."""
+    return bool(_QA_QUESTION_RE.search(s.strip()))
 
 
 _DANGLING_END_RE = re.compile(
@@ -189,7 +215,7 @@ def _top_sentences(
     scored: list[tuple[int, int, str]] = []
     for item in sentences:
         pg, s = item if isinstance(item, tuple) else (0, item)
-        if s in seen or _is_admin_disclosure_noise(s.lower()):
+        if s in seen or _is_admin_disclosure_noise(s.lower()) or _is_analyst_question(s):
             continue
         sc = _score_sentence(s, keywords)
         if sc >= 2:
@@ -261,10 +287,30 @@ def _is_admin_disclosure_noise(low: str) -> bool:
     return not any(k in low for k in _OPERATING_OVERRIDE_KW)
 
 
+def _normalize_money_token(tok: str) -> str:
+    t = re.sub(r"\s+", " ", tok).strip()
+    if not re.match(r"^(?:₹|rs\.?|inr)", t, flags=re.IGNORECASE):
+        t = f"₹{t}"
+    else:
+        t = re.sub(r"^(?:rs\.?|inr)\s*", "₹", t, flags=re.IGNORECASE)
+        t = re.sub(r"^₹\s+", "₹", t)
+    t = re.sub(r"\b(?:crores?|cr)\b", "Cr", t, flags=re.IGNORECASE)
+    t = re.sub(r"\blakhs?\b", "Lakhs", t, flags=re.IGNORECASE)
+    return t
+
+
+def _normalize_pct_token(tok: str) -> str:
+    t = re.sub(r"\s+", " ", tok).strip()
+    m = re.fullmatch(r"([+\-]?\d+(?:\.\d+)?)\s*%?\s*(?:-|–|to)\s*(\d+(?:\.\d+)?)\s*%", t, flags=re.IGNORECASE)
+    if m:
+        return f"{m.group(1)}%–{m.group(2)}%"
+    return re.sub(r"\s*%", "%", t)
+
+
 def _format_labeled_figure_summary(
     s: str, cur_pat: re.Pattern[str], pct_pat: re.Pattern[str], ratio_pat: re.Pattern[str]
 ) -> tuple[str, str]:
-    """Return (labeled_figures_summary, clean_context_prose) for a PDF financial sentence."""
+    """Return (labeled_figures_summary, clean_context_prose) with deduplicated tokens & range formatting."""
     card_pat = re.compile(
         rf"({cur_pat.pattern})\s+(Revenue|EBITDA|Profit After Tax \(PAT\)|PAT|Net Profit|PBT)\s*([+\-]?\d+(?:\.\d+)?\s*%)?",
         flags=re.IGNORECASE,
@@ -275,19 +321,47 @@ def _format_labeled_figure_summary(
         prose_parts = []
         for amt, lbl, gr in card_hits[:3]:
             lbl_clean = "PAT" if "profit after tax" in lbl.lower() else lbl
-            amt_c = re.sub(r"\s+", " ", amt).strip()
-            gr_c = re.sub(r"\s+", " ", gr).strip() if gr else ""
+            amt_c = _normalize_money_token(amt)
+            gr_c = _normalize_pct_token(gr) if gr else ""
             parts.append(f"{lbl_clean}: {amt_c}" + (f" ({gr_c})" if gr_c else ""))
             prose_parts.append(f"{lbl_clean} of {amt_c}" + (f" ({gr_c} YoY)" if gr_c else ""))
         prose = "Reported " + ", ".join(prose_parts[:-1]) + f", and {prose_parts[-1]}."
         return " · ".join(parts), prose
 
-    cur_hits = [re.sub(r"\s+", " ", h).strip() for h in cur_pat.findall(s)]
-    pct_hits = [re.sub(r"\s+", " ", h).strip() for h in pct_pat.findall(s)]
-    rat_hits = [re.sub(r"\s+", " ", h).strip() for h in ratio_pat.findall(s)]
-    all_vals = (cur_hits + pct_hits + rat_hits)[:3]
+    raw_cur = [_normalize_money_token(h) for h in cur_pat.findall(s)]
+    raw_pct: list[str] = []
+    for m_p in pct_pat.finditer(s):
+        tok_raw = m_p.group(0)
+        tok_norm = _normalize_pct_token(tok_raw)
+        if "–" in tok_norm:
+            prefix = s[max(0, m_p.start() - 28) : m_p.start()].lower()
+            if "between" not in prefix and any(w in prefix for w in ("from", "rose", "grew", "declined", "dropped", "improved", "increased", "reduced", "down")):
+                tok_norm = tok_norm.replace("–", " → ")
+        raw_pct.append(tok_norm)
+    raw_rat = [re.sub(r"\s+", " ", h).strip() for h in ratio_pat.findall(s)]
+
+    all_vals: list[str] = []
+    seen_norm: set[str] = set()
+    for val in raw_cur + raw_pct + raw_rat:
+        key = val.lower().replace(" ", "")
+        if key not in seen_norm:
+            seen_norm.add(key)
+            all_vals.append(val)
+        if len(all_vals) >= 3:
+            break
+
     clean_s = re.sub(r"\s+([.!?])", r"\1", s).strip()
-    if len(all_vals) == 2 and all(v.endswith("%") for v in all_vals):
+    low_s = clean_s.lower()
+    is_range_only = "between " in low_s
+    has_trajectory = (
+        not is_range_only
+        and any(k in low_s for k in ("from ", "earlier ", "now ", "up from", "down from", "came down", "increased", "improved", "declined", "dropped", "grew", "vs ", "versus"))
+    )
+    if (
+        len(all_vals) == 2
+        and all(v.endswith("%") and "–" not in v and "→" not in v for v in all_vals)
+        and has_trajectory
+    ):
         return f"{all_vals[0]} → {all_vals[1]}", clean_s
     return ", ".join(all_vals), clean_s
 
@@ -295,12 +369,16 @@ def _format_labeled_figure_summary(
 def _extract_financial_figure_stories(
     sentences: list[tuple[int, str]] | list[str], limit: int = 10
 ) -> tuple[list[dict[str, str]], str, dict[str, str]]:
-    """Extract only company-specific P&L, growth, margin, guidance, capex, and ratio stories."""
+    """Extract only authoritative company P&L, growth, margin, guidance, capex, and ratio stories."""
     cur_pat = re.compile(
-        r"(?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:lakh\s+crores?|lakh\s+cr|crores|crore|cr|lakhs|lakh|mn|billion)",
+        r"(?:(?:₹|rs\.?|inr)\s*)?\d[\d,]*(?:\.\d+)?\s*(?:lakh\s+crores?|lakh\s+cr|crores|crore|cr|lakhs|lakh|mn|billion)\b",
         flags=re.IGNORECASE,
     )
-    pct_pat = re.compile(r"(?<![\d\-])[+\-]?\d+(?:\.\d+)?(?:\s*(?:\-|to)\s*\d+(?:\.\d+)?)?\s*%")
+    pct_pat = re.compile(
+        r"(?<![\d\-])[+\-]?\d+(?:\.\d+)?\s*%?\s*(?:-|–|to)\s*\d+(?:\.\d+)?\s*%"
+        r"|(?<![\d\-])[+\-]?\d+(?:\.\d+)?\s*%",
+        flags=re.IGNORECASE,
+    )
     ratio_pat = re.compile(r"\b\d+(?:\.\d+)?\s*(?:x|days)\b", flags=re.IGNORECASE)
 
     # Classify by most specific metric first (Guidance/Capex/EBITDA/PAT before broad Revenue/YoY),
@@ -321,11 +399,11 @@ def _extract_financial_figure_stories(
                 return prio, name
         return None
 
-    scored: list[tuple[int, int, int, str, str]] = []
+    scored: list[tuple[int, int, int, str, str, bool]] = []
     for item in sentences:
         pg, s = item if isinstance(item, tuple) else (0, item)
         low = s.lower()
-        if _is_admin_disclosure_noise(low):
+        if _is_admin_disclosure_noise(low) or _is_analyst_question(s):
             continue
         bucket = _classify_bucket(low)
         if not bucket:
@@ -336,25 +414,38 @@ def _extract_financial_figure_stories(
         if not (cur_hits or pct_hits or ratio_hits):
             continue
         prio, topic = bucket
-        score = len(cur_hits) * 3 + len(pct_hits) * 2 + len(ratio_hits) * 2
-        if any(k in low for k in ("revenue", "ebitda", "pat", "net profit", "roce", "roe", "margin", "yoy", "cagr", "guidance")):
+        score = len(set(cur_hits)) * 4 + len(set(pct_hits)) * 2 + len(set(ratio_hits)) * 2
+        if any(k in low for k in ("revenue", "ebitda", "pat", "net profit", "roce", "roe", "margin", "yoy", "y-o-y", "cagr", "guidance", "reported", "stood at", "achieved")):
             score += 3
-        scored.append((prio, -score, pg, topic, s))
+        if cur_hits and pct_hits:
+            score += 2
+        if any(w in low for w in ("roughly", "maybe", "kind of", "sort of", "i think", "i guess")):
+            score -= 3
+        has_money = bool(cur_hits)
+        scored.append((prio, -score, pg, topic, s, has_money))
 
     # Sort first by business priority (Revenue -> EBITDA -> PAT -> Guidance/Order Book -> Capex -> Ratios), then richness
     scored.sort(key=lambda x: (x[0], x[1], x[2]))
     items: list[dict[str, str]] = []
     seen_prefix: list[str] = []
-    per_bucket_cap: dict[str, int] = {}
-    for _, _, pg, topic, s in scored:
-        if per_bucket_cap.get(topic, 0) >= 2:
+    seen_badge_sigs: set[str] = set()
+    bucket_money_seen: dict[str, set[str]] = {}
+    for _, _, pg, topic, s, has_money in scored:
+        kind_tag = "money" if has_money else "pct"
+        seen_kinds = bucket_money_seen.get(topic, set())
+        # Allow at most 1 money-scale highlight + 1 percentage/guidance highlight per category (never 2 redundant ones)
+        if kind_tag in seen_kinds:
             continue
-        norm = s[:60].lower()
+        norm = s[:55].lower()
         if any(norm in x for x in seen_prefix):
             continue
-        seen_prefix.append(norm)
-        per_bucket_cap[topic] = per_bucket_cap.get(topic, 0) + 1
         badges, clean_story = _format_labeled_figure_summary(s, cur_pat, pct_pat, ratio_pat)
+        badge_sig = badges.lower().strip()
+        if not badge_sig or badge_sig in seen_badge_sigs:
+            continue
+        seen_prefix.append(norm)
+        seen_badge_sigs.add(badge_sig)
+        bucket_money_seen.setdefault(topic, set()).add(kind_tag)
         if " · " in badges and ("Revenue:" in badges or "EBITDA:" in badges):
             topic = "P&L Summary"
         page_lbl = f"p. {pg}" if pg > 0 else ""
@@ -469,8 +560,8 @@ def _optional_gemini_summary(grounded_text: str, doc_title: str) -> str | None:
 def _extract_quant_targets(sentences: list[tuple[int, str]] | list[str]) -> dict[str, str]:
     """Pull crisp quantitative anchors strictly from verified clean prose sentences inside the PDF."""
     targets: dict[str, str] = {}
-    pct_pat = r"(\d{1,3}(?:\.\d+)?(?:\s*(?:\-|to)\s*\d{1,3}(?:\.\d+)?)?\s*%)"
-    cr_pat = r"((?:₹|rs\.?|inr)\s*[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh))"
+    pct_pat = r"(\d{1,3}(?:\.\d+)?(?:\s*%?\s*(?:\-|–|to)\s*\d{1,3}(?:\.\d+)?)?\s*%)"
+    cr_pat = r"((?:(?:₹|rs\.?|inr)\s*)?[\d,]+(?:\.\d+)?\s*(?:crores|crore|cr|lakhs|lakh))"
     patterns = [
         ("Order Book", rf"(?:order\s*book|orderbook|unexecuted\s*order[s]?)[a-z\s:~]{{0,30}}{cr_pat}"),
         ("Capex Plan", rf"(?:capex|capital\s*expenditure)[a-z\s:~]{{0,30}}{cr_pat}"),
@@ -486,12 +577,12 @@ def _extract_quant_targets(sentences: list[tuple[int, str]] | list[str]) -> dict
     for label, pat in patterns:
         for item in sentences:
             pg, s = item if isinstance(item, tuple) else (0, item)
-            if _is_admin_disclosure_noise(s.lower()):
+            if _is_admin_disclosure_noise(s.lower()) or _is_analyst_question(s):
                 continue
             m = re.search(pat, s, flags=re.IGNORECASE)
             if m:
                 raw_val = next((g for g in m.groups() if g), "")
-                val = re.sub(r"\s+", " ", raw_val).strip()
+                val = _normalize_pct_token(raw_val) if "%" in raw_val else _normalize_money_token(raw_val)
                 targets[label] = f"{val} (p. {pg})" if pg > 0 else val
                 break
     return targets
@@ -697,7 +788,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v6::{url.strip()}"
+    cache_key = f"pdf_story_v7::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:
