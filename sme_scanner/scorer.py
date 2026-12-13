@@ -314,35 +314,188 @@ def apply_scanner_filters(df: pd.DataFrame, preset: StrategyPreset) -> pd.DataFr
     return df[mask].reset_index(drop=True)
 
 
+MAX_WATCHLISTS = 5
+DEFAULT_WATCHLIST_NAME = "Watchlist 1"
+
+
 class WatchlistStore:
-    """Persist bookmarked SME stocks and investment notes locally."""
+    """Persist up to 5 named SME watchlists and notes locally (with JSON backup & optional Gist sync)."""
 
     def __init__(self, path: str | Path = "data/watchlist.json") -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def load(self) -> list[dict[str, Any]]:
+    def _read_store(self) -> dict[str, Any]:
+        default_state = {"active": DEFAULT_WATCHLIST_NAME, "lists": {DEFAULT_WATCHLIST_NAME: []}}
         if not self.path.exists():
-            return []
+            # Auto-restore from private GitHub Gist if configured in Streamlit secrets / env
+            restored = self._pull_from_gist()
+            if restored:
+                self._write_store(restored, sync_cloud=False)
+                return restored
+            return default_state
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
         except Exception:
-            return []
+            return default_state
 
-    def save(self, items: list[dict[str, Any]]) -> None:
-        self.path.write_text(json.dumps(items, indent=2), encoding="utf-8")
+        # Migrate legacy flat list[dict] format seamlessly into Watchlist 1
+        if isinstance(data, list):
+            migrated = {"active": DEFAULT_WATCHLIST_NAME, "lists": {DEFAULT_WATCHLIST_NAME: data}}
+            self._write_store(migrated, sync_cloud=False)
+            return migrated
 
-    def upsert(self, entry: dict[str, Any]) -> None:
-        items = self.load()
+        if isinstance(data, dict) and isinstance(data.get("lists"), dict):
+            lists_clean: dict[str, list[dict[str, Any]]] = {}
+            for k, v in data["lists"].items():
+                name = str(k).strip()
+                if name and isinstance(v, list):
+                    lists_clean[name] = v
+            if not lists_clean:
+                lists_clean = {DEFAULT_WATCHLIST_NAME: []}
+            active = str(data.get("active") or "").strip()
+            if active not in lists_clean:
+                active = next(iter(lists_clean))
+            return {"active": active, "lists": lists_clean}
+        return default_state
+
+    def _write_store(self, state: dict[str, Any], sync_cloud: bool = True) -> None:
+        self.path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        if sync_cloud:
+            self._push_to_gist(state)
+
+    @staticmethod
+    def _gist_creds() -> tuple[str, str]:
+        import os
+        token = os.environ.get("WATCHLIST_GIST_TOKEN", "") or os.environ.get("GITHUB_TOKEN", "")
+        gist_id = os.environ.get("WATCHLIST_GIST_ID", "")
+        try:
+            import streamlit as st
+            token = token or str(st.secrets.get("WATCHLIST_GIST_TOKEN") or st.secrets.get("GITHUB_TOKEN") or "")
+            gist_id = gist_id or str(st.secrets.get("WATCHLIST_GIST_ID") or "")
+        except Exception:
+            pass
+        return token.strip(), gist_id.strip()
+
+    def _pull_from_gist(self) -> dict[str, Any] | None:
+        token, gist_id = self._gist_creds()
+        if not token or not gist_id:
+            return None
+        try:
+            import requests
+            r = requests.get(
+                f"https://api.github.com/gists/{gist_id}",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+                timeout=8,
+            )
+            if r.ok:
+                files = r.json().get("files") or {}
+                f_obj = files.get("sme_watchlists.json") or (next(iter(files.values())) if files else None)
+                if f_obj and f_obj.get("content"):
+                    parsed = json.loads(f_obj["content"])
+                    if isinstance(parsed, dict) and isinstance(parsed.get("lists"), dict):
+                        return parsed
+        except Exception:
+            pass
+        return None
+
+    def _push_to_gist(self, state: dict[str, Any]) -> None:
+        token, gist_id = self._gist_creds()
+        if not token or not gist_id:
+            return
+        try:
+            import requests
+            requests.patch(
+                f"https://api.github.com/gists/{gist_id}",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+                json={"files": {"sme_watchlists.json": {"content": json.dumps(state, indent=2)}}},
+                timeout=8,
+            )
+        except Exception:
+            pass
+
+    def list_names(self) -> list[str]:
+        return list(self._read_store()["lists"].keys())
+
+    def get_active_name(self) -> str:
+        return self._read_store()["active"]
+
+    def set_active_name(self, name: str) -> None:
+        state = self._read_store()
+        clean = name.strip()
+        if clean in state["lists"] and state["active"] != clean:
+            state["active"] = clean
+            self._write_store(state)
+
+    def create_list(self, name: str) -> tuple[bool, str]:
+        state = self._read_store()
+        clean = " ".join(name.split()).strip()
+        if not clean:
+            return False, "Enter a non-empty watchlist name."
+        if clean in state["lists"]:
+            state["active"] = clean
+            self._write_store(state)
+            return True, f"Switched to '{clean}'."
+        if len(state["lists"]) >= MAX_WATCHLISTS:
+            return False, f"Maximum {MAX_WATCHLISTS} watchlists allowed. Rename or delete one first."
+        state["lists"][clean] = []
+        state["active"] = clean
+        self._write_store(state)
+        return True, f"Created watchlist '{clean}'."
+
+    def rename_list(self, old_name: str, new_name: str) -> tuple[bool, str]:
+        state = self._read_store()
+        clean = " ".join(new_name.split()).strip()
+        if old_name not in state["lists"]:
+            return False, "Watchlist not found."
+        if not clean:
+            return False, "Name cannot be blank."
+        if clean == old_name:
+            return True, "No change."
+        if clean in state["lists"]:
+            return False, f"'{clean}' already exists."
+        new_lists: dict[str, list[dict[str, Any]]] = {}
+        for k, v in state["lists"].items():
+            new_lists[clean if k == old_name else k] = v
+        state["lists"] = new_lists
+        if state["active"] == old_name:
+            state["active"] = clean
+        self._write_store(state)
+        return True, f"Renamed '{old_name}' to '{clean}'."
+
+    def delete_list(self, name: str) -> tuple[bool, str]:
+        state = self._read_store()
+        if len(state["lists"]) <= 1:
+            return False, "Keep at least 1 watchlist (use Clear Watchlist to empty it)."
+        if name not in state["lists"]:
+            return False, "Watchlist not found."
+        del state["lists"][name]
+        if state["active"] not in state["lists"]:
+            state["active"] = next(iter(state["lists"]))
+        self._write_store(state)
+        return True, f"Deleted watchlist '{name}'."
+
+    def load(self, list_name: str | None = None) -> list[dict[str, Any]]:
+        state = self._read_store()
+        target = list_name if (list_name and list_name in state["lists"]) else state["active"]
+        return list(state["lists"].get(target, []))
+
+    def save(self, items: list[dict[str, Any]], list_name: str | None = None) -> None:
+        state = self._read_store()
+        target = list_name if (list_name and list_name in state["lists"]) else state["active"]
+        state["lists"][target] = items
+        self._write_store(state)
+
+    def upsert(self, entry: dict[str, Any], list_name: str | None = None) -> None:
+        items = self.load(list_name=list_name)
         sym = entry.get("symbol")
         items = [x for x in items if x.get("symbol") != sym]
         items.insert(0, entry)
-        self.save(items)
+        self.save(items, list_name=list_name)
 
-    def upsert_many(self, entries: list[dict[str, Any]]) -> int:
+    def upsert_many(self, entries: list[dict[str, Any]], list_name: str | None = None) -> int:
         """Add or update multiple watchlist entries in one save; returns total added/updated."""
-        items = self.load()
+        items = self.load(list_name=list_name)
         by_sym = {x.get("symbol"): x for x in items if x.get("symbol")}
         order = [x.get("symbol") for x in items if x.get("symbol")]
         for entry in entries:
@@ -357,15 +510,42 @@ class WatchlistStore:
             else:
                 by_sym[sym] = entry
                 order.append(sym)
-        self.save([by_sym[s] for s in order])
+        self.save([by_sym[s] for s in order], list_name=list_name)
         return len(entries)
 
-    def remove(self, symbol: str) -> None:
-        items = [x for x in self.load() if x.get("symbol") != symbol]
-        self.save(items)
+    def remove(self, symbol: str, list_name: str | None = None) -> None:
+        items = [x for x in self.load(list_name=list_name) if x.get("symbol") != symbol]
+        self.save(items, list_name=list_name)
 
-    def clear_all(self) -> None:
-        self.save([])
+    def clear_all(self, list_name: str | None = None) -> None:
+        self.save([], list_name=list_name)
+
+    def export_backup_json(self) -> str:
+        return json.dumps(self._read_store(), indent=2)
+
+    def import_backup_json(self, raw_text: str) -> tuple[bool, str]:
+        try:
+            data = json.loads(raw_text)
+        except Exception as exc:
+            return False, f"Invalid JSON backup: {exc}"
+        if isinstance(data, list):
+            self.save(data)
+            return True, f"Restored {len(data)} stocks into {self.get_active_name()}."
+        if isinstance(data, dict) and isinstance(data.get("lists"), dict):
+            lists_clean: dict[str, list[dict[str, Any]]] = {}
+            for k, v in data["lists"].items():
+                name = " ".join(str(k).split()).strip()
+                if name and isinstance(v, list) and len(lists_clean) < MAX_WATCHLISTS:
+                    lists_clean[name] = v
+            if not lists_clean:
+                return False, "Backup contained no watchlists."
+            active = str(data.get("active") or "").strip()
+            if active not in lists_clean:
+                active = next(iter(lists_clean))
+            self._write_store({"active": active, "lists": lists_clean})
+            tot = sum(len(v) for v in lists_clean.values())
+            return True, f"Restored {len(lists_clean)} watchlist(s) ({tot} total entries)."
+        return False, "Unrecognized watchlist backup format."
 
 
 @lru_cache(maxsize=2)

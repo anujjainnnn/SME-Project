@@ -468,13 +468,55 @@ def _prefilter_universe(
     return filtered
 
 
+def _save_df_rows_to_watchlist(
+    watchlist_store: WatchlistStore,
+    df_rows: pd.DataFrame,
+    target_list: str,
+    bundles: dict[str, CompanyFullData] | None = None,
+) -> int:
+    """Save every row in `df_rows` into `target_list` without triggering any deep audit."""
+    if df_rows.empty or "Symbol" not in df_rows.columns:
+        return 0
+    bundles = bundles or {}
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M")
+    entries: list[dict[str, Any]] = []
+    for _, row in df_rows.iterrows():
+        sym = str(row.get("Symbol") or "").strip()
+        if not sym:
+            continue
+        b = bundles.get(sym)
+        raw_url = str(row.get("Screener URL") or row.get("Screener") or "").strip()
+        if b and b.url_path:
+            url_path = b.url_path
+        elif raw_url.startswith(BASE_URL):
+            url_path = raw_url[len(BASE_URL):] or f"/company/{sym}/"
+        elif raw_url.startswith("/"):
+            url_path = raw_url
+        else:
+            url_path = f"/company/{sym}/"
+        entries.append(
+            {
+                "symbol": sym,
+                "name": str(row.get("Company") or (b.name if b else sym)).strip(),
+                "url_path": url_path,
+                "board": str(row.get("Board") or (b.exchange_board if b else "SME")).strip(),
+                "added_at": now_str,
+                "note": "",
+            }
+        )
+    if not entries:
+        return 0
+    return watchlist_store.upsert_many(entries, list_name=target_list)
+
+
 def _normalize_and_dedupe_watchlist(
     watchlist_store: WatchlistStore,
     sme_ref: list[UniverseStock],
     bse_id_map: dict[str, str],
+    list_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Migrate legacy prefixed symbols (e.g. NSE:ABSMARINE, BSE:BAIKAKAJI), deduplicate, and sync SME boards."""
-    items = watchlist_store.load()
+    items = watchlist_store.load(list_name=list_name)
     if not items:
         return []
 
@@ -561,7 +603,7 @@ def _normalize_and_dedupe_watchlist(
 
     result = [cleaned_by_sym[s] for s in order]
     if changed:
-        watchlist_store.save(result)
+        watchlist_store.save(result, list_name=list_name)
     return result
 
 
@@ -883,6 +925,9 @@ def render() -> None:
             audit_mgr.start_batch(refresh_items, chart_days=365, force_refresh=True)
             st.rerun()
 
+    wl_names_top = watchlist_store.list_names()
+    active_wl_top = watchlist_store.get_active_name()
+    active_wl_cnt = len(watchlist_store.load(active_wl_top))
     tab_uni, tab_lead, tab_ind, tab_matrix, tab_deep, tab_wl = st.tabs(
         [
             f"All SMEs ({len(universe)})",
@@ -890,7 +935,7 @@ def render() -> None:
             "Industry",
             "Techno-Funda Matrix",
             "Company Deep-Dive",
-            "Watchlist",
+            f"Watchlist ({active_wl_cnt})",
         ]
     )
 
@@ -979,40 +1024,61 @@ def render() -> None:
         if all_df.empty:
             st.info("Click **Run Deep Audit** above to score SMEs on 20/200 DEMA, RSI, 52W/ATH, Cash Flow & Red Flags.")
         else:
-            show_scope = st.radio(
+            top_l1, top_l2 = st.columns([2.4, 1.15])
+            show_scope = top_l1.radio(
                 "View",
                 [f"Passed Active Rules ({len(filtered_df)})", f"All Audited ({len(all_df)})"],
                 horizontal=True,
             )
+            wl_targets = watchlist_store.list_names()
+            active_wl = watchlist_store.get_active_name()
+            target_idx = wl_targets.index(active_wl) if active_wl in wl_targets else 0
+            target_wl_lead = top_l2.selectbox(
+                "Target Watchlist",
+                wl_targets,
+                index=target_idx,
+                key="lead_target_wl_select",
+                help="Choose which Watchlist (up to 5 lists supported) receives this list when clicking '+ Add List to Watchlist'.",
+            )
             view_df = filtered_df if show_scope.startswith("Passed") else all_df
+            add_list_clicked = False
             if not view_df.empty:
-                view_df, _ = _apply_table_filter_bar(
+                view_df, add_list_clicked = _apply_table_filter_bar(
                     df=view_df,
                     key_prefix="lead",
                     sort_options=["Techno-Funda", "ROCE %", "MCap (₹ Cr)", "Sales Gr %", "PAT Gr %", "RSI (14)", "From 52W High %", "P/E"],
                     search_placeholder="Search audited SMEs (company, symbol, industry)...",
+                    extra_action=(
+                        "+ Add List to Watchlist",
+                        "btn_save_lead_wl",
+                        "Upload all companies shown below into the selected Watchlist (no extra audit).",
+                    ),
                 )
+            if add_list_clicked and not view_df.empty:
+                saved_cnt = _save_df_rows_to_watchlist(watchlist_store, view_df, target_wl_lead, bundles=bundles)
+                watchlist_store.set_active_name(target_wl_lead)
+                st.session_state["lead_wl_saved_msg"] = f"Added **{saved_cnt}** stocks to **{target_wl_lead}**."
+                st.rerun()
+            if st.session_state.get("lead_wl_saved_msg"):
+                st.success(st.session_state.pop("lead_wl_saved_msg"))
             if view_df.empty:
                 st.warning("No audited SMEs matched the active rules. Switch to **All Audited** above or relax a rule in the sidebar.")
             else:
                 st.caption("Click any company name below to open its full Screener dossier.")
                 lead_cols_spec = [
-                    {"key": "Ticker", "label": "Symbol", "weight": 0.8, "fmt": "str", "align": "left"},
-                    {"key": "Company", "label": "Company", "weight": 1.85, "fmt": "str", "align": "left"},
-                    {"key": "Techno-Funda", "label": "Score", "weight": 0.6, "fmt": "1f", "align": "right"},
-                    {"key": "Funda Score", "label": "F Sc", "weight": 0.55, "fmt": "1f", "align": "right"},
-                    {"key": "Tech Score", "label": "T Sc", "weight": 0.55, "fmt": "1f", "align": "right"},
-                    {"key": "Grade", "label": "Grd", "weight": 0.42, "fmt": "str", "align": "left"},
-                    {"key": "Setup", "label": "Setup", "weight": 1.15, "fmt": "str", "align": "left"},
-                    {"key": "CMP (₹)", "label": "CMP", "weight": 0.7, "fmt": "rs", "align": "right"},
-                    {"key": "ROCE %", "label": "ROCE", "weight": 0.6, "fmt": "pct", "align": "right"},
-                    {"key": "CFO/PAT", "label": "CFO/PAT", "weight": 0.65, "fmt": "1f", "align": "right"},
-                    {"key": "vs 20DEMA %", "label": "20 DEMA", "weight": 0.72, "fmt": "signed_pct", "align": "right"},
-                    {"key": "vs 200DEMA %", "label": "200 DEMA", "weight": 0.75, "fmt": "signed_pct", "align": "right"},
-                    {"key": "RSI (14)", "label": "RSI", "weight": 0.52, "fmt": "1f", "align": "right"},
-                    {"key": "From 52W High %", "label": "52W High", "weight": 0.72, "fmt": "signed_pct", "align": "right"},
-                    {"key": "From ATH %", "label": "ATH %", "weight": 0.68, "fmt": "signed_pct", "align": "right"},
-                    {"key": "Red Flags", "label": "Flags", "weight": 0.48, "fmt": "int", "align": "right"},
+                    {"key": "Ticker", "label": "Symbol", "weight": 0.85, "fmt": "str", "align": "left"},
+                    {"key": "Company", "label": "Company", "weight": 1.95, "fmt": "str", "align": "left"},
+                    {"key": "Techno-Funda", "label": "Score", "weight": 0.68, "fmt": "1f", "align": "right"},
+                    {"key": "Funda Score", "label": "Funda", "weight": 0.68, "fmt": "1f", "align": "right"},
+                    {"key": "Tech Score", "label": "Tech", "weight": 0.65, "fmt": "1f", "align": "right"},
+                    {"key": "Setup", "label": "Setup", "weight": 1.32, "fmt": "str", "align": "left"},
+                    {"key": "CMP (₹)", "label": "CMP", "weight": 0.8, "fmt": "rs", "align": "right"},
+                    {"key": "ROCE %", "label": "ROCE", "weight": 0.72, "fmt": "pct", "align": "right"},
+                    {"key": "CFO/PAT", "label": "CFO", "weight": 0.64, "fmt": "1f", "align": "right"},
+                    {"key": "vs 20DEMA %", "label": "20D", "weight": 0.74, "fmt": "signed_pct", "align": "right"},
+                    {"key": "RSI (14)", "label": "RSI", "weight": 0.58, "fmt": "1f", "align": "right"},
+                    {"key": "From 52W High %", "label": "52W", "weight": 0.74, "fmt": "signed_pct", "align": "right"},
+                    {"key": "Red Flags", "label": "Flags", "weight": 0.56, "fmt": "int", "align": "right"},
                 ]
                 clicked_lead = render_fixed_clickable_table(
                     df=view_df,
@@ -1282,7 +1348,66 @@ def render() -> None:
 
     # ---------------- TAB 5: WATCHLIST ----------------
     with tab_wl:
-        st.subheader("My Watchlist")
+        wl_names = watchlist_store.list_names()
+        active_wl_name = watchlist_store.get_active_name()
+        wl_hdr_c1, wl_hdr_c2, wl_hdr_c3 = st.columns([1.8, 1.5, 1.3])
+        wl_hdr_c1.subheader(f"My Watchlists ({len(wl_names)}/5)")
+        chosen_wl = wl_hdr_c2.selectbox(
+            "Active Watchlist",
+            wl_names,
+            index=wl_names.index(active_wl_name) if active_wl_name in wl_names else 0,
+            format_func=lambda nm: f"{nm} ({len(watchlist_store.load(nm))})",
+            key="wl_active_selector",
+            label_visibility="collapsed",
+        )
+        if chosen_wl != active_wl_name:
+            watchlist_store.set_active_name(chosen_wl)
+            st.rerun()
+
+        with wl_hdr_c3.popover("Manage Watchlists & Backup", width="stretch"):
+            st.caption(f"Create up to **5 watchlists** (`{len(wl_names)}/5` used).")
+            new_wl_name = st.text_input("New Watchlist Name", placeholder=f"e.g. Watchlist {len(wl_names) + 1}", key="wl_new_name_in")
+            if st.button("Create Watchlist", key="wl_create_btn", disabled=len(wl_names) >= 5 or not new_wl_name.strip(), width="stretch"):
+                ok_c, msg_c = watchlist_store.create_list(new_wl_name)
+                if ok_c:
+                    st.toast(msg_c)
+                    st.rerun()
+                else:
+                    st.warning(msg_c)
+            st.markdown("---")
+            ren_name = st.text_input("Rename Current", value=active_wl_name, key="wl_ren_in")
+            r_b1, r_b2 = st.columns(2)
+            if r_b1.button("Rename", key="wl_ren_btn", width="stretch"):
+                ok_r, msg_r = watchlist_store.rename_list(active_wl_name, ren_name)
+                if ok_r:
+                    st.rerun()
+                else:
+                    st.warning(msg_r)
+            if r_b2.button("Delete List", key="wl_del_list_btn", disabled=len(wl_names) <= 1, width="stretch"):
+                ok_d, msg_d = watchlist_store.delete_list(active_wl_name)
+                if ok_d:
+                    st.rerun()
+                else:
+                    st.warning(msg_d)
+            st.markdown("---")
+            st.download_button(
+                "Download Watchlists Backup (.json)",
+                data=watchlist_store.export_backup_json().encode("utf-8"),
+                file_name=f"sme_watchlists_backup_{datetime.now().strftime('%Y%m%d')}.json",
+                mime="application/json",
+                key="wl_backup_dl",
+                width="stretch",
+                help="Save all watchlists locally; Streamlit Cloud resets temporary disk after sleep unless backed up or connected via WATCHLIST_GIST_TOKEN.",
+            )
+            rest_up = st.file_uploader("Restore Watchlists Backup (.json)", type=["json"], key="wl_backup_up")
+            if rest_up is not None and st.button("Restore from Backup", key="wl_backup_restore_btn", width="stretch"):
+                ok_res, msg_res = watchlist_store.import_backup_json(rest_up.read().decode("utf-8", errors="ignore"))
+                if ok_res:
+                    st.success(msg_res)
+                    st.rerun()
+                else:
+                    st.warning(msg_res)
+
         with st.container(border=True):
             wu1, wu2, wu3 = st.columns([1.2, 2.0, 1.1])
             wu1.download_button(
@@ -1302,7 +1427,7 @@ def render() -> None:
             )
             with wu3:
                 add_wl_btn = st.button(
-                    "Add Uploaded to Watchlist",
+                    f"Add to {active_wl_name}",
                     type="primary",
                     disabled=wl_upload is None,
                     key="wl_add_upload_btn",
@@ -1326,15 +1451,15 @@ def render() -> None:
                         }
                         for item in parsed_wl
                     ]
-                    added_cnt = watchlist_store.upsert_many(entries)
-                    st.success(f"Added {added_cnt} stocks to your Watchlist (no deep audit triggered).")
+                    added_cnt = watchlist_store.upsert_many(entries, list_name=active_wl_name)
+                    st.success(f"Added {added_cnt} stocks to **{active_wl_name}** (no deep audit triggered).")
                     st.rerun()
 
         try:
             full_sme_ref = client.fetch_universe("Both (NSE Emerge + BSE SME)")
         except Exception:
             full_sme_ref = universe
-        wl_items = _normalize_and_dedupe_watchlist(watchlist_store, full_sme_ref, bse_id_map)
+        wl_items = _normalize_and_dedupe_watchlist(watchlist_store, full_sme_ref, bse_id_map, list_name=active_wl_name)
         if not wl_items:
             st.info("Your watchlist is empty. Upload an Excel/CSV above or save stocks from any table/dossier.")
         else:
@@ -1423,9 +1548,9 @@ def render() -> None:
             if st.session_state.get("wl_confirm_clear"):
                 with st.container(border=True):
                     cw_msg, cw_yes, cw_no = st.columns([2.6, 1.0, 0.8])
-                    cw_msg.warning(f"Clear all **{len(wl_items)}** stocks from your Watchlist? This cannot be undone.")
+                    cw_msg.warning(f"Clear all **{len(wl_items)}** stocks from **{active_wl_name}**? This cannot be undone.")
                     if cw_yes.button("Yes, Clear All", type="primary", key="wl_confirm_yes", width="stretch"):
-                        watchlist_store.clear_all()
+                        watchlist_store.clear_all(list_name=active_wl_name)
                         st.session_state["wl_confirm_clear"] = False
                         st.rerun()
                     if cw_no.button("Cancel", key="wl_confirm_no", width="stretch"):
@@ -1513,15 +1638,15 @@ def render() -> None:
                         key_prefix="wl_dos",
                     )
 
-            with st.expander(f"Manage Watchlist Notes & Removals ({len(wl_items)})"):
+            with st.expander(f"Manage Notes & Removals in {active_wl_name} ({len(wl_items)})"):
                 for idx, entry in enumerate(wl_items):
                     sym = entry["symbol"]
                     c1, c2, c3 = st.columns([2.5, 2.5, 1])
                     c1.markdown(f"**{entry.get('name', sym)}** (`{resolve_display_symbol(sym, bse_id_map=bse_id_map)}`) · {entry.get('board', '')}")
-                    new_note = c2.text_input("Note", value=entry.get("note", ""), key=f"wl_note_{sym}_{idx}", label_visibility="collapsed")
+                    new_note = c2.text_input("Note", value=entry.get("note", ""), key=f"wl_note_{active_wl_name}_{sym}_{idx}", label_visibility="collapsed")
                     if new_note != entry.get("note", ""):
                         entry["note"] = new_note
-                        watchlist_store.upsert(entry)
-                    if c3.button("Remove", key=f"wl_rem_{sym}_{idx}", width="stretch"):
-                        watchlist_store.remove(sym)
+                        watchlist_store.upsert(entry, list_name=active_wl_name)
+                    if c3.button("Remove", key=f"wl_rem_{active_wl_name}_{sym}_{idx}", width="stretch"):
+                        watchlist_store.remove(sym, list_name=active_wl_name)
                         st.rerun()
