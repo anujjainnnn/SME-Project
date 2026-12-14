@@ -100,7 +100,7 @@ def _clean_pdf_text(raw_text: str) -> str:
         )
         ln = re.sub(r"\b\d{0,3}\s*[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?\b", " ", ln)
         ln = re.sub(r"\bInvestor\s+Presentation\s*[:\-]\s*(?:H[12]|Q[1-4]|FY)\s*\d{2,4}(?:\s+\d{1,3})?\b", " ", ln, flags=re.IGNORECASE)
-        ln = re.sub(r"\b[^|\n]{2,60}(?:Limited|Ltd\.?)\s*\|\s*(?:Investor Presentation|Earnings Call|Q[1-4]|H[12]|FY)[^|\n]*(?:\|\s*(?:H[12]|Q[1-4]|FY)\s*\d{2,4})?", " ", ln, flags=re.IGNORECASE)
+        ln = re.sub(r"\b[^|\n]{2,60}(?:Limited|Ltd\.?)\s*\|\s*(?:Investor Presentation|Earnings Call|Q[1-4]|H[12]|FY)[^|\n]*(?:\|\s*(?:(?:H[12]|Q[1-4])\s*)?FY\s*\d{2,4})?", " ", ln, flags=re.IGNORECASE)
         ln = re.sub(r"(?:/[a-z0-9._-]+){2,}\.(?:png|jpe?g|svg|webp|ico)\b", " ", ln, flags=re.IGNORECASE)
         ln = re.sub(r"\bImage\s+AI-generated;?\s*for\s+illustrative\s+purposes\s+only\.?", " ", ln, flags=re.IGNORECASE)
         ln = "\n" + re.sub(r"[ \t]+", " ", ln).strip() + "\n" if (ln.startswith("\n") and ln.endswith("\n")) else re.sub(r"[ \t]+", " ", ln).strip()
