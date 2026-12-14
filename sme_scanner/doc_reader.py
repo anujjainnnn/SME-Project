@@ -91,7 +91,7 @@ def _clean_pdf_text(raw_text: str) -> str:
         if len(ln.split()) <= 8 and not ln.endswith((".", ",", ";", ":", "?", "!")) and sum(ch.isdigit() for ch in ln) <= 2:
             if not re.match(r"^(?:investor\s+presentation|q[1-4]\s+fy\d{2}|h[12]\s+fy\d{2})\b", low):
                 ln = "\n" + ln + "\n"
-        # Strip inline running annual-report & slide deck footers
+        # Strip inline running annual-report, slide deck pipe headers, asset paths & AI-image disclaimers
         ln = re.sub(
             r"\b(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW)\b(?:\s+(?:STATUTORY REPORTS|FINANCIAL STATEMENTS|CORPORATE OVERVIEW))*\s*(?:\d{1,3}\s*)?(?:[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?)?",
             " ",
@@ -100,6 +100,9 @@ def _clean_pdf_text(raw_text: str) -> str:
         )
         ln = re.sub(r"\b\d{0,3}\s*[A-Z][A-Za-z\s&]+(?:Limited|Ltd\.?)\s+Annual Report\s+\d{4}(?:-\d{2,4})?\b", " ", ln)
         ln = re.sub(r"\bInvestor\s+Presentation\s*[:\-]\s*(?:H[12]|Q[1-4]|FY)\s*\d{2,4}(?:\s+\d{1,3})?\b", " ", ln, flags=re.IGNORECASE)
+        ln = re.sub(r"\b[^|\n]{2,60}(?:Limited|Ltd\.?)\s*\|\s*(?:Investor Presentation|Earnings Call|Q[1-4]|H[12]|FY)[^|\n]*(?:\|\s*(?:H[12]|Q[1-4]|FY)\s*\d{2,4})?", " ", ln, flags=re.IGNORECASE)
+        ln = re.sub(r"(?:/[a-z0-9._-]+){2,}\.(?:png|jpe?g|svg|webp|ico)\b", " ", ln, flags=re.IGNORECASE)
+        ln = re.sub(r"\bImage\s+AI-generated;?\s*for\s+illustrative\s+purposes\s+only\.?", " ", ln, flags=re.IGNORECASE)
         ln = "\n" + re.sub(r"[ \t]+", " ", ln).strip() + "\n" if (ln.startswith("\n") and ln.endswith("\n")) else re.sub(r"[ \t]+", " ", ln).strip()
         if not ln:
             continue
@@ -608,12 +611,14 @@ def _extract_quant_targets(sentences: list[tuple[int, str]] | list[str]) -> dict
     return targets
 
 
-def _format_cited_clause(q: str, lowercase_start: bool = False) -> str:
-    """Turn 'Sentence text. [p. 3]' into clean prose 'Sentence text (p. 3).' without double periods."""
+def _format_cited_clause(
+    q: str, lowercase_start: bool = False, include_page: bool = False
+) -> str:
+    """Clean prose sentence from 'Sentence text. [p. 3]' (omitting inline page tag when Source quotes show it)."""
     m = re.match(r"^(.*?)\s*\[p\.\s*(\d+)\]$", q.strip())
     if m:
         body, pg = m.group(1).rstrip("."), m.group(2)
-        suffix = f" (p. {pg})."
+        suffix = f" (p. {pg})." if include_page else "."
     else:
         body = q.strip().rstrip(".")
         suffix = "."
@@ -630,8 +635,8 @@ def _synthesize_chapter(
 ) -> dict[str, Any]:
     if not points:
         return {"title": title, "narrative": empty_msg, "evidence": []}
-    first = _format_cited_clause(points[0], lowercase_start=False)
-    second = _format_cited_clause(points[1], lowercase_start=True) if len(points) > 1 else ""
+    first = _format_cited_clause(points[0], lowercase_start=False, include_page=False)
+    second = _format_cited_clause(points[1], lowercase_start=True, include_page=False) if len(points) > 1 else ""
     narrative = f"{lead_template} {first}" + (f" Additionally, {second}" if second else "")
     return {"title": title, "narrative": narrative, "evidence": points}
 
@@ -651,13 +656,13 @@ def _build_document_storyline(
     if target_bits:
         summary_parts.append("Key quantified anchors flagged: " + " · ".join(target_bits) + ".")
     if guidance:
-        summary_parts.append(f"On outlook, management highlights: {_format_cited_clause(guidance[0])}")
+        summary_parts.append(f"On outlook, management highlights: {_format_cited_clause(guidance[0], include_page=False)}")
     elif order_demand:
-        summary_parts.append(f"On demand traction: {_format_cited_clause(order_demand[0])}")
+        summary_parts.append(f"On demand traction: {_format_cited_clause(order_demand[0], include_page=False)}")
     if capex:
-        summary_parts.append(f"Capacity roadmap notes: {_format_cited_clause(capex[0])}")
+        summary_parts.append(f"Capacity roadmap notes: {_format_cited_clause(capex[0], include_page=False)}")
     if risks:
-        summary_parts.append(f"Primary risk to monitor: {_format_cited_clause(risks[0])}")
+        summary_parts.append(f"Primary risk to monitor: {_format_cited_clause(risks[0], include_page=False)}")
 
     chapters = [
         _synthesize_chapter(
@@ -808,7 +813,7 @@ def read_document_from_url(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """Download a PDF from Screener/NSE/BSE URL (cached in SQLite) and extract highlights."""
-    cache_key = f"pdf_story_v8::{url.strip()}"
+    cache_key = f"pdf_story_v9::{url.strip()}"
     if not force_refresh:
         cached = client.cache.get(cache_key, max_age_hours=24.0 * 30.0)
         if cached:
