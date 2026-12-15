@@ -428,6 +428,34 @@ class ScreenerClient:
             "generated_at": str(snap.get("generated_at") or ""),
         }
 
+    def sync_bhavcopy_fast(
+        self, current_universe: list[UniverseStock], source: str = "Both (NSE Emerge + BSE SME)"
+    ) -> tuple[dict[str, str], list[UniverseStock]]:
+        """Download latest NSE/BSE Bhavcopies (~2-4s) and update CMPs, BSE IDs & new SME IPOs."""
+        from .bhavcopy import (
+            extract_bhavcopy_sme_universe,
+            fetch_latest_bse_bhavcopy,
+            fetch_latest_nse_bhavcopy,
+            merge_screener_with_bhavcopy,
+        )
+
+        nse_dt, df_n = fetch_latest_nse_bhavcopy()
+        bse_dt, df_b = fetch_latest_bse_bhavcopy()
+        if df_n is None and df_b is None:
+            return {"nse_date": "", "bse_date": ""}, current_universe
+
+        bhav = extract_bhavcopy_sme_universe(df_n, df_b)
+        bse_updates = bhav.get("bse_scrip_map") or {}
+        if bse_updates:
+            cur_map = self.get_bse_scrip_id_map(force_refresh=False)
+            cur_map.update(bse_updates)
+            self.cache.set("bse_scrip_id_map_v2", "bse_map", cur_map)
+
+        merged = merge_screener_with_bhavcopy(current_universe, bhav, board_filter=source)
+        meta = {"nse_date": nse_dt or "", "bse_date": bse_dt or ""}
+        self.cache.set("bhavcopy_meta", "state", meta)
+        return meta, merged
+
     def parse_uploaded_file(self, file_obj: Any) -> list[UniverseStock]:
         """Parse Excel, CSV, or TradingView .txt files; auto-resolve TradingView tickers & company names."""
         filename = str(getattr(file_obj, "name", "") or "").lower()

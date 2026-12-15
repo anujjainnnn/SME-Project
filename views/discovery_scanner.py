@@ -686,7 +686,17 @@ def render() -> None:
         if source == "Custom Screener.in URL":
             custom_url = st.text_input("Screener.in URL", placeholder="https://www.screener.in/screens/...")
 
-        if st.button("Reload Universe", width="stretch"):
+        sb_b1, sb_b2 = st.columns(2)
+        if sb_b1.button("Sync Bhavcopy", width="stretch", help="Download latest NSE & BSE Bhavcopy prices/listings (~3s)."):
+            with st.spinner("Syncing latest NSE & BSE Bhavcopy..."):
+                b_meta, updated_uni = client.sync_bhavcopy_fast(st.session_state["universe"], source=source)
+                if b_meta.get("nse_date") or b_meta.get("bse_date"):
+                    _save_active_universe(client, source, f"{source} ({len(updated_uni)})", updated_uni)
+                    st.toast(f"Synced Bhavcopy: NSE {b_meta.get('nse_date') or '—'} · BSE {b_meta.get('bse_date') or '—'}")
+                    st.rerun()
+                else:
+                    st.warning("NSE/BSE Bhavcopy servers did not respond from this host right now.")
+        if sb_b2.button("Reload Universe", width="stretch"):
             prog = st.progress(0.0, text="Loading universe...")
             uni = client.fetch_universe(
                 source=source,
@@ -697,6 +707,7 @@ def render() -> None:
             prog.empty()
             _save_active_universe(client, source, f"{source} ({len(uni)})", uni)
             _hydrate_cached_bundles(client, uni)
+            st.rerun()
 
         st.markdown("---")
         st.markdown("### Strategy & Technical Rules")
