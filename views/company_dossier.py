@@ -166,58 +166,117 @@ def _render_expandable_table(
                     st.caption(f"Could not load {clean_lbl} breakdown: {exc}")
 
 
+def _merge_price_and_ohlc_records(
+    chart_records: list[dict[str, Any]],
+    ohlc_records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Combine Screener daily records with OHLC bars so 20 EMA and RSI cover full candle history."""
+    by_date: dict[str, dict[str, Any]] = {}
+    for rec in chart_records or []:
+        d_str = str(rec.get("date") or "").strip()[:10]
+        if not d_str:
+            continue
+        by_date[d_str] = dict(rec, date=d_str)
+
+    for oh in ohlc_records or []:
+        d_str = str(oh.get("date") or "").strip()[:10]
+        if not d_str or oh.get("close") is None:
+            continue
+        cur = by_date.setdefault(d_str, {"date": d_str})
+        cur["price"] = float(oh["close"])
+        if oh.get("volume") is not None and (cur.get("volume") is None or float(oh["volume"]) > 0):
+            cur["volume"] = float(oh["volume"])
+
+    return [by_date[d] for d in sorted(by_date)]
+
+
 def _render_tradingview_lightweight_chart(
     df: pd.DataFrame,
     bundle: CompanyFullData,
     ohlc_records: list[dict[str, Any]] | None = None,
-    use_candles: bool = True,
-    show_dema20: bool = True,
+    show_ema20: bool = True,
+    show_dema20: bool = False,
     show_dema200: bool = True,
-    show_dma50: bool = True,
+    show_dma50: bool = False,
 ) -> None:
-    """Render an interactive TradingView Lightweight Charts (v4) widget with DEMA/DMA & volume overlays."""
+    """Render synchronized TradingView Lightweight Charts: B&W Candlesticks + Volume + RSI (55 midline)."""
     ohlc_by_date = {str(r["date"]): r for r in (ohlc_records or []) if r.get("date")}
-    has_ohlc = bool(ohlc_by_date)
-    candle_mode = bool(use_candles and has_ohlc)
+    candle_mode = bool(ohlc_by_date)
+
+    # Filter df to dates that have OHLC candles when candle_mode is active so candles render cleanly
+    plot_df = df.copy()
+    if candle_mode:
+        plot_df["_dstr"] = plot_df["date"].dt.strftime("%Y-%m-%d")
+        candle_dates = set(ohlc_by_date.keys())
+        # Keep from first OHLC candle onward so all 3 panes share the exact same time axis
+        first_oh = min(candle_dates)
+        plot_df = plot_df[plot_df["_dstr"] >= first_oh].reset_index(drop=True)
 
     candle_data: list[dict[str, Any]] = []
     line_data: list[dict[str, Any]] = []
+    ema20_data: list[dict[str, Any]] = []
     dema20_data: list[dict[str, Any]] = []
     dema200_data: list[dict[str, Any]] = []
     dma50_data: list[dict[str, Any]] = []
     vol_data: list[dict[str, Any]] = []
+    rsi_data: list[dict[str, Any]] = []
     deliv_by_date: dict[str, float | None] = {}
 
-    for _, row in df.iterrows():
+    for _, row in plot_df.iterrows():
         d_str = row["date"].strftime("%Y-%m-%d")
         cls_val = round(float(row["price"]), 2)
         deliv_by_date[d_str] = round(float(row["delivery_pct"]), 1) if pd.notna(row["delivery_pct"]) else None
 
         oh = ohlc_by_date.get(d_str)
-        if candle_mode and oh:
-            candle_data.append(
-                {
-                    "time": d_str,
-                    "open": oh["open"],
-                    "high": oh["high"],
-                    "low": oh["low"],
-                    "close": oh["close"],
-                }
-            )
-            up = oh["close"] >= oh["open"]
-            vol_clr = "rgba(15, 118, 110, 0.35)" if up else "rgba(220, 38, 38, 0.32)"
+        if candle_mode:
+            if oh:
+                candle_data.append(
+                    {
+                        "time": d_str,
+                        "open": oh["open"],
+                        "high": oh["high"],
+                        "low": oh["low"],
+                        "close": oh["close"],
+                    }
+                )
+                up = oh["close"] >= oh["open"]
+                vol_clr = "rgba(100, 116, 139, 0.48)" if up else "rgba(15, 23, 42, 0.85)"
+            else:
+                candle_data.append({"time": d_str})
+                vol_clr = "rgba(100, 116, 139, 0.35)"
         else:
             line_data.append({"time": d_str, "value": cls_val})
-            vol_clr = "rgba(20, 33, 61, 0.25)"
+            vol_clr = "rgba(20, 33, 61, 0.45)"
 
         if pd.notna(row["volume"]):
             vol_data.append({"time": d_str, "value": float(row["volume"]), "color": vol_clr})
-        if show_dema20 and pd.notna(row["dema20"]):
+        else:
+            vol_data.append({"time": d_str})
+
+        if show_ema20 and pd.notna(row.get("ema20")):
+            ema20_data.append({"time": d_str, "value": round(float(row["ema20"]), 2)})
+        else:
+            ema20_data.append({"time": d_str})
+
+        if show_dema20 and pd.notna(row.get("dema20")):
             dema20_data.append({"time": d_str, "value": round(float(row["dema20"]), 2)})
-        if show_dema200 and pd.notna(row["dema200"]):
+        else:
+            dema20_data.append({"time": d_str})
+
+        if show_dema200 and pd.notna(row.get("dema200")):
             dema200_data.append({"time": d_str, "value": round(float(row["dema200"]), 2)})
-        if show_dma50 and pd.notna(row["dma50"]):
+        else:
+            dema200_data.append({"time": d_str})
+
+        if show_dma50 and pd.notna(row.get("dma50")):
             dma50_data.append({"time": d_str, "value": round(float(row["dma50"]), 2)})
+        else:
+            dma50_data.append({"time": d_str})
+
+        if pd.notna(row.get("rsi_14")):
+            rsi_data.append({"time": d_str, "value": round(float(row["rsi_14"]), 1)})
+        else:
+            rsi_data.append({"time": d_str})
 
     chart_payload = _json.dumps(
         {
@@ -225,10 +284,12 @@ def _render_tradingview_lightweight_chart(
             "candleMode": candle_mode,
             "candles": candle_data,
             "line": line_data,
-            "dema20": dema20_data,
-            "dema200": dema200_data,
-            "dma50": dma50_data,
+            "ema20": ema20_data if show_ema20 else [],
+            "dema20": dema20_data if show_dema20 else [],
+            "dema200": dema200_data if show_dema200 else [],
+            "dma50": dma50_data if show_dma50 else [],
             "volume": vol_data,
+            "rsi": rsi_data,
             "deliv": deliv_by_date,
             "ath": float(bundle.technical.ath_high) if bundle.technical.ath_high else None,
         }
@@ -245,17 +306,22 @@ def _render_tradingview_lightweight_chart(
           font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           color: #14213D; overflow: hidden;
         }}
-        .tv-wrap {{
-          border: 1px solid #E2DFD7; border-radius: 8px; background: #FFFFFF; padding: 8px 10px 6px 10px;
+        .tv-shell {{
+          border: 1px solid #E2DFD7; border-radius: 8px; background: #FFFFFF; overflow: hidden;
         }}
-        .tv-top {{
+        .tv-pane-hdr {{
           display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-          gap: 8px; margin-bottom: 6px; font-size: 12px;
+          gap: 8px; padding: 6px 10px; border-bottom: 1px solid #F1F5F9; background: #FFFFFF; font-size: 11.5px;
+        }}
+        .tv-sub-hdr {{
+          display: flex; align-items: center; gap: 10px; padding: 4px 10px;
+          border-top: 1px solid #E2DFD7; border-bottom: 1px solid #F1F5F9; background: #FAF9F6; font-size: 11px; color: #334155;
         }}
         .tv-legend {{
           display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11.5px; color: #334155;
         }}
-        .tv-title {{ font-weight: 700; color: #14213D; font-size: 13px; }}
+        .tv-title {{ font-weight: 700; color: #14213D; font-size: 12.5px; }}
+        .tv-sub-title {{ font-weight: 700; color: #14213D; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }}
         .tv-btns {{ display: flex; gap: 4px; }}
         .tv-btn {{
           background: #F8F7F4; border: 1px solid #E2DFD7; color: #334155;
@@ -264,20 +330,22 @@ def _render_tradingview_lightweight_chart(
         .tv-btn:hover, .tv-btn.active {{
           background: #14213D; color: #FFFFFF; border-color: #14213D;
         }}
-        #tv-chart {{ width: 100%; height: 375px; }}
+        #tv-price {{ width: 100%; height: 340px; }}
+        #tv-vol-pane {{ width: 100%; height: 105px; }}
+        #tv-rsi-pane {{ width: 100%; height: 125px; }}
         .tv-err {{ padding: 18px; color: #64748B; font-size: 13px; text-align: center; }}
       </style>
     </head>
     <body>
-      <div class="tv-wrap">
-        <div class="tv-top">
+      <div class="tv-shell">
+        <div class="tv-pane-hdr">
           <div class="tv-legend">
             <span class="tv-title" id="tv-title"></span>
             <span id="tv-ohlc"></span>
+            <span style="color:#2563EB;font-weight:600;" id="tv-e20"></span>
             <span style="color:#0F766E;" id="tv-d20"></span>
             <span style="color:#B89348;" id="tv-d200"></span>
             <span style="color:#D97706;" id="tv-d50"></span>
-            <span style="color:#64748B;" id="tv-vol"></span>
           </div>
           <div class="tv-btns">
             <button class="tv-btn" onclick="setRangeDays(30, this)">1M</button>
@@ -287,8 +355,22 @@ def _render_tradingview_lightweight_chart(
             <button class="tv-btn" onclick="fitAll(this)">ALL</button>
           </div>
         </div>
-        <div id="tv-chart"></div>
+        <div id="tv-price"></div>
+
+        <div class="tv-sub-hdr">
+          <span class="tv-sub-title">Volume</span>
+          <span id="tv-vol-readout"></span>
+        </div>
+        <div id="tv-vol-pane"></div>
+
+        <div class="tv-sub-hdr">
+          <span class="tv-sub-title">RSI (14)</span>
+          <span style="color:#6D28D9;font-weight:600;" id="tv-rsi-readout"></span>
+          <span style="color:#64748B;">· Midline: 55</span>
+        </div>
+        <div id="tv-rsi-pane"></div>
       </div>
+
       <script>
         const P = {chart_payload};
         function loadScript(src, cb, errCb) {{
@@ -296,101 +378,157 @@ def _render_tradingview_lightweight_chart(
           s.src = src; s.onload = cb; s.onerror = errCb;
           document.head.appendChild(s);
         }}
-        let chart = null, priceSeries = null, d20Series = null, d200Series = null, d50Series = null, volSeries = null;
-        function updateLegend(param) {{
-          const titleEl = document.getElementById('tv-title');
+
+        let priceChart = null, volChart = null, rsiChart = null;
+        let priceSeries = null, e20Series = null, d20Series = null, d200Series = null, d50Series = null;
+        let volSeries = null, rsiSeries = null;
+
+        function buildValMap(arr) {{
+          const m = new Map();
+          if (!arr) return m;
+          for (const it of arr) {{
+            if (!it || !it.time) continue;
+            if (it.close !== undefined) m.set(it.time, it.close);
+            else if (it.value !== undefined) m.set(it.time, it.value);
+          }}
+          return m;
+        }}
+        function lastValid(arr) {{
+          if (!arr) return null;
+          for (let i = arr.length - 1; i >= 0; i--) {{
+            const it = arr[i];
+            if (it && (it.open !== undefined || it.value !== undefined)) return it;
+          }}
+          return null;
+        }}
+
+        const priceMap = buildValMap(P.candleMode ? P.candles : P.line);
+        const volMap = buildValMap(P.volume);
+        const rsiMap = buildValMap(P.rsi);
+
+        function updateLegend(timeStr, param) {{
+          document.getElementById('tv-title').textContent = P.title;
           const ohlcEl = document.getElementById('tv-ohlc');
+          const e20El = document.getElementById('tv-e20');
           const d20El = document.getElementById('tv-d20');
           const d200El = document.getElementById('tv-d200');
           const d50El = document.getElementById('tv-d50');
-          const volEl = document.getElementById('tv-vol');
-          titleEl.textContent = P.title;
+          const volEl = document.getElementById('tv-vol-readout');
+          const rsiEl = document.getElementById('tv-rsi-readout');
 
           const baseArr = P.candleMode ? P.candles : P.line;
-          if (!baseArr || !baseArr.length) return;
-          const lastBar = baseArr[baseArr.length - 1];
-          let tStr = lastBar.time;
-          let pv = param && param.seriesData ? param.seriesData.get(priceSeries) : null;
-          if (param && param.time) tStr = String(param.time);
+          const lastBar = lastValid(baseArr);
+          if (!lastBar) return;
+          const tStr = timeStr || lastBar.time;
 
-          if (!pv) pv = lastBar;
+          let pv = (param && param.seriesData && priceSeries) ? param.seriesData.get(priceSeries) : null;
+          if (!pv || (pv.open === undefined && pv.value === undefined)) {{
+            const idxBar = baseArr.find(b => b && b.time === tStr && (b.open !== undefined || b.value !== undefined));
+            pv = idxBar || lastBar;
+          }}
           if (P.candleMode && pv && pv.open !== undefined) {{
             ohlcEl.innerHTML = `<span style="color:#64748B">${{tStr}}</span> · O <b>₹${{pv.open}}</b> H <b>₹${{pv.high}}</b> L <b>₹${{pv.low}}</b> C <b>₹${{pv.close}}</b>`;
           }} else if (pv && pv.value !== undefined) {{
             ohlcEl.innerHTML = `<span style="color:#64748B">${{tStr}}</span> · Close <b>₹${{pv.value}}</b>`;
           }}
 
-          const getVal = (ser, arr) => {{
+          const pickVal = (ser, arr) => {{
             if (param && param.seriesData && ser) {{
               const d = param.seriesData.get(ser);
               if (d && d.value !== undefined) return d.value;
             }}
-            return arr && arr.length ? arr[arr.length - 1].value : null;
+            if (arr && arr.length) {{
+              const hit = arr.find(b => b && b.time === tStr && b.value !== undefined);
+              if (hit) return hit.value;
+              const lv = lastValid(arr);
+              if (lv) return lv.value;
+            }}
+            return null;
           }};
-          const v20 = getVal(d20Series, P.dema20);
-          const v200 = getVal(d200Series, P.dema200);
-          const v50 = getVal(d50Series, P.dma50);
-          d20El.textContent = v20 !== null ? `20DEMA: ₹${{v20}}` : '';
-          d200El.textContent = v200 !== null ? `200DEMA: ₹${{v200}}` : '';
-          d50El.textContent = v50 !== null ? `50DMA: ₹${{v50}}` : '';
 
+          const ve20 = pickVal(e20Series, P.ema20);
+          const vd20 = pickVal(d20Series, P.dema20);
+          const vd200 = pickVal(d200Series, P.dema200);
+          const vd50 = pickVal(d50Series, P.dma50);
+          e20El.textContent = ve20 !== null ? `20 EMA: ₹${{ve20}}` : '';
+          d20El.textContent = vd20 !== null ? `20 DEMA: ₹${{vd20}}` : '';
+          d200El.textContent = vd200 !== null ? `200 DEMA: ₹${{vd200}}` : '';
+          d50El.textContent = vd50 !== null ? `50 DMA: ₹${{vd50}}` : '';
+
+          const vv = volMap.has(tStr) ? volMap.get(tStr) : (lastValid(P.volume) ? lastValid(P.volume).value : null);
           const deliv = P.deliv ? P.deliv[tStr] : null;
-          const vv = getVal(volSeries, P.volume);
-          const volTxt = vv !== null ? `Vol: ${{Math.round(vv).toLocaleString()}}` : '';
+          const volTxt = vv !== null ? `Vol: ${{Math.round(vv).toLocaleString()}}` : '—';
           const delTxt = deliv !== null && deliv !== undefined ? `Deliv: ${{deliv}}%` : '';
           volEl.textContent = [volTxt, delTxt].filter(Boolean).join(' · ');
+
+          const vr = rsiMap.has(tStr) ? rsiMap.get(tStr) : (lastValid(P.rsi) ? lastValid(P.rsi).value : null);
+          rsiEl.textContent = vr !== null ? `${{vr}}` : '—';
         }}
 
         function setRangeDays(days, btn) {{
-          if (!chart) return;
+          if (!priceChart) return;
           document.querySelectorAll('.tv-btn').forEach(b => b.classList.remove('active'));
           if (btn) btn.classList.add('active');
           const baseArr = P.candleMode ? P.candles : P.line;
-          if (!baseArr.length) return;
-          const lastDate = new Date(baseArr[baseArr.length - 1].time);
+          const lastBar = lastValid(baseArr);
+          if (!lastBar) return;
+          const lastDate = new Date(lastBar.time);
           const fromDate = new Date(lastDate.getTime() - days * 86400000);
-          chart.timeScale().setVisibleRange({{
-            from: fromDate.toISOString().slice(0, 10),
-            to: lastDate.toISOString().slice(0, 10),
-          }});
-        }}
-        function fitAll(btn) {{
-          if (!chart) return;
-          document.querySelectorAll('.tv-btn').forEach(b => b.classList.remove('active'));
-          if (btn) btn.classList.add('active');
-          chart.timeScale().fitContent();
+          const fromStr = fromDate.toISOString().slice(0, 10);
+          let fromIdx = baseArr.findIndex(b => b && b.time >= fromStr);
+          if (fromIdx < 0) fromIdx = 0;
+          const toIdx = baseArr.length - 1;
+          const range = {{ from: Math.max(0, fromIdx - 1), to: toIdx + 1 }};
+          [priceChart, volChart, rsiChart].forEach(c => c && c.timeScale().setVisibleLogicalRange(range));
         }}
 
-        function initChart() {{
-          const el = document.getElementById('tv-chart');
+        function fitAll(btn) {{
+          if (!priceChart) return;
+          document.querySelectorAll('.tv-btn').forEach(b => b.classList.remove('active'));
+          if (btn) btn.classList.add('active');
+          [priceChart, volChart, rsiChart].forEach(c => c && c.timeScale().fitContent());
+        }}
+
+        function initCharts() {{
+          const elP = document.getElementById('tv-price');
+          const elV = document.getElementById('tv-vol-pane');
+          const elR = document.getElementById('tv-rsi-pane');
           if (!window.LightweightCharts) {{
-            el.innerHTML = '<div class="tv-err">Could not load TradingView Lightweight Charts script from CDN. Switch to Classic View below.</div>';
+            elP.innerHTML = '<div class="tv-err">Could not load TradingView Lightweight Charts script from CDN. Switch to Classic Line above.</div>';
             return;
           }}
-          chart = LightweightCharts.createChart(el, {{
-            width: el.clientWidth,
-            height: 375,
+
+          const baseOpts = (w, h, showTime) => ({{
+            width: w,
+            height: h,
             layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#334155', fontSize: 11 }},
-            grid: {{ vertLines: {{ color: '#F1F5F9' }}, horzLines: {{ color: '#F1F5F9' }} }},
-            rightPriceScale: {{ borderColor: '#E2DFD7' }},
-            timeScale: {{ borderColor: '#E2DFD7', timeVisible: false }},
+            grid: {{ vertLines: {{ color: '#F4F4F5' }}, horzLines: {{ color: '#F4F4F5' }} }},
+            rightPriceScale: {{ borderColor: '#E2DFD7', minimumWidth: 68 }},
+            timeScale: {{ borderColor: '#E2DFD7', visible: showTime, timeVisible: false }},
             crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
             handleScroll: {{ mouseWheel: false, pressedMouseMove: true }},
             handleScale: {{ mouseWheel: false, pinch: true }},
           }});
 
+          const w = elP.clientWidth || 760;
+          priceChart = LightweightCharts.createChart(elP, baseOpts(w, 340, false));
+          volChart = LightweightCharts.createChart(elV, baseOpts(w, 105, false));
+          rsiChart = LightweightCharts.createChart(elR, baseOpts(w, 125, true));
+
           if (P.candleMode && P.candles.length) {{
-            priceSeries = chart.addCandlestickSeries({{
-              upColor: '#0F766E', downColor: '#DC2626',
-              borderUpColor: '#0F766E', borderDownColor: '#DC2626',
-              wickUpColor: '#0F766E', wickDownColor: '#DC2626',
+            priceSeries = priceChart.addCandlestickSeries({{
+              upColor: '#FFFFFF',
+              downColor: '#000000',
+              borderUpColor: '#000000',
+              borderDownColor: '#000000',
+              wickUpColor: '#000000',
+              wickDownColor: '#000000',
+              borderVisible: true,
+              wickVisible: true,
             }});
             priceSeries.setData(P.candles);
           }} else {{
-            priceSeries = chart.addAreaSeries({{
-              lineColor: '#14213D', lineWidth: 2,
-              topColor: 'rgba(20, 33, 61, 0.14)', bottomColor: 'rgba(20, 33, 61, 0.01)',
-            }});
+            priceSeries = priceChart.addLineSeries({{ color: '#14213D', lineWidth: 2 }});
             priceSeries.setData(P.line);
           }}
 
@@ -400,50 +538,124 @@ def _render_tradingview_lightweight_chart(
               lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'ATH',
             }});
           }}
+          if (P.ema20 && P.ema20.length) {{
+            e20Series = priceChart.addLineSeries({{ color: '#2563EB', lineWidth: 1.8, priceLineVisible: false, lastValueVisible: false }});
+            e20Series.setData(P.ema20);
+          }}
           if (P.dema20 && P.dema20.length) {{
-            d20Series = chart.addLineSeries({{ color: '#0F766E', lineWidth: 1.6, priceLineVisible: false, lastValueVisible: false }});
+            d20Series = priceChart.addLineSeries({{ color: '#0F766E', lineWidth: 1.5, priceLineVisible: false, lastValueVisible: false }});
             d20Series.setData(P.dema20);
           }}
           if (P.dema200 && P.dema200.length) {{
-            d200Series = chart.addLineSeries({{ color: '#B89348', lineWidth: 1.6, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false }});
+            d200Series = priceChart.addLineSeries({{ color: '#B89348', lineWidth: 1.6, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false }});
             d200Series.setData(P.dema200);
           }}
           if (P.dma50 && P.dma50.length) {{
-            d50Series = chart.addLineSeries({{ color: '#D97706', lineWidth: 1.2, lineStyle: LightweightCharts.LineStyle.Dotted, priceLineVisible: false, lastValueVisible: false }});
+            d50Series = priceChart.addLineSeries({{ color: '#D97706', lineWidth: 1.2, lineStyle: LightweightCharts.LineStyle.Dotted, priceLineVisible: false, lastValueVisible: false }});
             d50Series.setData(P.dma50);
           }}
-          if (P.volume && P.volume.length) {{
-            volSeries = chart.addHistogramSeries({{
-              priceFormat: {{ type: 'volume' }}, priceScaleId: '',
-            }});
-            volSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.80, bottom: 0 }} }});
-            volSeries.setData(P.volume);
-          }}
 
-          chart.timeScale().fitContent();
-          updateLegend(null);
-          chart.subscribeCrosshairMove(updateLegend);
+          // Volume pane (lower panel 1)
+          volSeries = volChart.addHistogramSeries({{
+            priceFormat: {{ type: 'volume' }},
+            priceLineVisible: false,
+            lastValueVisible: false,
+          }});
+          volSeries.setData(P.volume);
+
+          // RSI (14) pane (lower panel 2) — strictly ONLY middle line at 55 (no 70/30 overbought/oversold lines)
+          rsiSeries = rsiChart.addLineSeries({{
+            color: '#6D28D9',
+            lineWidth: 1.8,
+            priceLineVisible: false,
+            lastValueVisible: true,
+            autoscaleInfoProvider: (original) => {{
+              const res = original();
+              if (!res || !res.priceRange) return {{ priceRange: {{ minValue: 20, maxValue: 85 }} }};
+              return {{
+                priceRange: {{
+                  minValue: Math.min(res.priceRange.minValue, 25),
+                  maxValue: Math.max(res.priceRange.maxValue, 80),
+                }},
+              }};
+            }},
+          }});
+          rsiSeries.setData(P.rsi);
+          rsiSeries.createPriceLine({{
+            price: 55,
+            color: '#334155',
+            lineWidth: 1.2,
+            lineStyle: LightweightCharts.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: '55',
+          }});
+
+          // Sync visible logical range across all 3 charts
+          let syncingRange = false;
+          const allCharts = [priceChart, volChart, rsiChart];
+          allCharts.forEach((src) => {{
+            src.timeScale().subscribeVisibleLogicalRangeChange((range) => {{
+              if (syncingRange || !range) return;
+              syncingRange = true;
+              allCharts.forEach((dst) => {{
+                if (dst !== src) dst.timeScale().setVisibleLogicalRange(range);
+              }});
+              syncingRange = false;
+            }});
+          }});
+
+          // Sync crosshairs + live legend readouts across all 3 charts
+          let syncingCrosshair = false;
+          const chartDefs = [
+            {{ chart: priceChart, series: priceSeries, map: priceMap }},
+            {{ chart: volChart, series: volSeries, map: volMap }},
+            {{ chart: rsiChart, series: rsiSeries, map: rsiMap }},
+          ];
+          chartDefs.forEach(({{ chart: src }}) => {{
+            src.subscribeCrosshairMove((param) => {{
+              if (syncingCrosshair) return;
+              syncingCrosshair = true;
+              const t = param && param.time ? String(param.time) : null;
+              chartDefs.forEach(({{ chart: dst, series: dstSeries, map: dstMap }}) => {{
+                if (dst === src) return;
+                if (t && dstMap.has(t)) {{
+                  dst.setCrosshairPosition(dstMap.get(t), t, dstSeries);
+                }} else {{
+                  dst.clearCrosshairPosition();
+                }}
+              }});
+              updateLegend(t, src === priceChart ? param : null);
+              syncingCrosshair = false;
+            }});
+          }});
+
+          // Default 1Y view (or fit all if < 1Y listed)
+          const activeBtn = document.querySelector('.tv-btn.active');
+          setRangeDays(365, activeBtn);
+          updateLegend(null, null);
+
           new ResizeObserver(entries => {{
             for (const entry of entries) {{
-              chart.applyOptions({{ width: entry.contentRect.width }});
+              const nw = entry.contentRect.width;
+              if (nw > 0) allCharts.forEach(c => c && c.applyOptions({{ width: nw }}));
             }}
-          }}).observe(el);
+          }}).observe(elP);
         }}
 
         loadScript(
           'https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js',
-          initChart,
+          initCharts,
           () => loadScript(
             'https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js',
-            initChart,
-            initChart
+            initCharts,
+            initCharts
           )
         );
       </script>
     </body>
     </html>
     """
-    components.html(html_doc, height=438, scrolling=False)
+    components.html(html_doc, height=672, scrolling=False)
 
 
 def render_price_chart(
@@ -451,59 +663,62 @@ def render_price_chart(
     key_prefix: str = "dos",
     client: ScreenerClient | None = None,
 ) -> None:
-    df = compute_technical_dataframe(bundle.chart_df_records)
-    if df.empty:
-        st.info("No daily price chart data returned by Screener.in for this company.")
-        return
-
     ohlc_records: list[dict[str, Any]] = []
     if client is not None and hasattr(client, "fetch_ohlc_series"):
         try:
             ohlc_records = client.fetch_ohlc_series(
-                bundle.symbol, exchange_board=bundle.exchange_board, days=365
+                bundle.symbol,
+                exchange_board=bundle.exchange_board,
+                days=365,
+                url_path=bundle.url_path,
             )
         except Exception:
             ohlc_records = []
 
-    c_ctrl1, c_ctrl2, c_ctrl3, c_ctrl4, c_ctrl5 = st.columns([1.4, 1.1, 1.0, 1.0, 1.0])
+    merged_records = _merge_price_and_ohlc_records(bundle.chart_df_records, ohlc_records)
+    df = compute_technical_dataframe(merged_records)
+    if df.empty:
+        st.info("No daily price chart data returned for this company.")
+        return
+
+    c_ctrl1, c_ctrl2, c_ctrl3, c_ctrl4, c_ctrl5 = st.columns([1.45, 0.9, 0.9, 0.95, 0.85])
     chart_engine = c_ctrl1.radio(
         "Chart Style",
-        ["Lightweight Chart", "Classic Line"],
+        ["Candlestick", "Classic Line"],
         horizontal=True,
         key=f"{key_prefix}_chart_engine_{bundle.symbol}",
         label_visibility="collapsed",
     )
-    use_candles = False
-    if chart_engine == "Lightweight Chart":
-        use_candles = c_ctrl2.checkbox(
-            "Candles (OHLC)" if ohlc_records else "Close Area (OHLC N/A)",
-            value=bool(ohlc_records),
-            disabled=not bool(ohlc_records),
-            key=f"{key_prefix}_lw_candles_{bundle.symbol}",
-        )
-    show_dema20 = c_ctrl3.checkbox("20 DEMA", value=True, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
-    show_dema200 = c_ctrl4.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
-    show_dma50 = c_ctrl5.checkbox("50 DMA", value=True, key=f"{key_prefix}_ma_50_{bundle.symbol}")
+    show_ema20 = c_ctrl2.checkbox("20 EMA", value=True, key=f"{key_prefix}_ma_20e_{bundle.symbol}")
+    show_dema200 = c_ctrl3.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
+    show_dema20 = c_ctrl4.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
+    show_dma50 = c_ctrl5.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
 
-    if chart_engine == "Lightweight Chart":
+    if chart_engine == "Candlestick":
+        if not ohlc_records:
+            st.caption("Daily OHLC candles unavailable for this ticker; showing daily close series with Volume & RSI.")
         _render_tradingview_lightweight_chart(
             df=df,
             bundle=bundle,
             ohlc_records=ohlc_records,
-            use_candles=use_candles,
+            show_ema20=show_ema20,
             show_dema20=show_dema20,
             show_dema200=show_dema200,
             show_dma50=show_dma50,
         )
     else:
-        # Classic Plotly Price & DEMA Chart
+        # Classic Plotly Price & EMA/DEMA Chart + Volume + RSI(55 midline)
         fig_p = go.Figure()
         fig_p.add_trace(
             go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2.2))
         )
+        if show_ema20 and df["ema20"].notna().any():
+            fig_p.add_trace(
+                go.Scatter(x=df["date"], y=df["ema20"], name="20 EMA", line=dict(color="#2563EB", width=1.8))
+            )
         if show_dema20 and df["dema20"].notna().any():
             fig_p.add_trace(
-                go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6))
+                go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.5))
             )
         if show_dema200 and df["dema200"].notna().any():
             fig_p.add_trace(
@@ -531,45 +746,43 @@ def render_price_chart(
         )
         show_clean_chart(fig_p, key=f"{key_prefix}_price_chart_{bundle.symbol}")
 
-    # 2. Separate Volume & Delivery % + RSI row (cleanly spaced side by side)
-    c_vol, c_rsi = st.columns(2)
-    with c_vol:
-        fig_v = make_subplots(specs=[[{"secondary_y": True}]])
-        fig_v.add_trace(
-            go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.30)"),
-            secondary_y=False,
-        )
-        if df["delivery_pct"].notna().any():
+        c_vol, c_rsi = st.columns(2)
+        with c_vol:
+            fig_v = make_subplots(specs=[[{"secondary_y": True}]])
             fig_v.add_trace(
-                go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.8)),
-                secondary_y=True,
+                go.Bar(x=df["date"], y=df["volume"], name="Volume", marker_color="rgba(20, 33, 61, 0.30)"),
+                secondary_y=False,
             )
-            fig_v.update_yaxes(title_text="Delivery %", range=[0, 105], secondary_y=True)
-        fig_v.update_layout(
-            title=dict(text="Volume & Delivery %", x=0, font=dict(size=14, color="#14213D")),
-            height=240,
-            margin=dict(l=12, r=12, t=44, b=16),
-            legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(size=10)),
-            hovermode="x unified",
-        )
-        show_clean_chart(fig_v, key=f"{key_prefix}_vol_chart_{bundle.symbol}")
+            if df["delivery_pct"].notna().any():
+                fig_v.add_trace(
+                    go.Scatter(x=df["date"], y=df["delivery_pct"], name="Delivery %", line=dict(color="#0F766E", width=1.8)),
+                    secondary_y=True,
+                )
+                fig_v.update_yaxes(title_text="Delivery %", range=[0, 105], secondary_y=True)
+            fig_v.update_layout(
+                title=dict(text="Volume & Delivery %", x=0, font=dict(size=14, color="#14213D")),
+                height=240,
+                margin=dict(l=12, r=12, t=44, b=16),
+                legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1, font=dict(size=10)),
+                hovermode="x unified",
+            )
+            show_clean_chart(fig_v, key=f"{key_prefix}_vol_chart_{bundle.symbol}")
 
-    with c_rsi:
-        fig_r = go.Figure()
-        if df["rsi_14"].notna().any():
-            fig_r.add_trace(
-                go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=2.0))
+        with c_rsi:
+            fig_r = go.Figure()
+            if df["rsi_14"].notna().any():
+                fig_r.add_trace(
+                    go.Scatter(x=df["date"], y=df["rsi_14"], name="RSI (14)", line=dict(color="#6D28D9", width=2.0))
+                )
+                fig_r.add_hline(y=55, line_dash="dash", line_color="rgba(51,65,85,0.65)", annotation_text="55", annotation_position="top left")
+            fig_r.update_layout(
+                title=dict(text="RSI (14) · 55 Midline", x=0, font=dict(size=14, color="#14213D")),
+                height=240,
+                margin=dict(l=12, r=12, t=44, b=16),
+                yaxis=dict(range=[10, 95]),
+                hovermode="x unified",
             )
-            fig_r.add_hline(y=70, line_dash="dash", line_color="rgba(220,38,38,0.45)")
-            fig_r.add_hline(y=40, line_dash="dash", line_color="rgba(15,118,110,0.45)")
-        fig_r.update_layout(
-            title=dict(text="RSI (14)", x=0, font=dict(size=14, color="#14213D")),
-            height=240,
-            margin=dict(l=12, r=12, t=44, b=16),
-            yaxis=dict(range=[10, 95]),
-            hovermode="x unified",
-        )
-        show_clean_chart(fig_r, key=f"{key_prefix}_rsi_chart_{bundle.symbol}")
+            show_clean_chart(fig_r, key=f"{key_prefix}_rsi_chart_{bundle.symbol}")
 
 
 def render_financial_charts(bundle: CompanyFullData, key_prefix: str = "dos") -> None:

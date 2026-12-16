@@ -871,86 +871,168 @@ class ScreenerClient:
         symbol: str,
         exchange_board: str = "",
         days: int = 365,
+        url_path: str = "",
         force_refresh: bool = False,
     ) -> list[dict[str, Any]]:
-        """Fetch optional daily OHLC candlesticks via Yahoo Finance (cached 4h in SQLite; [] if unlisted)."""
+        """Fetch daily OHLC candlesticks via Groww (NSE & BSE SME) with Yahoo Finance fallback."""
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
         sym = str(symbol or "").strip().upper()
         if not sym:
             return []
-        cache_key = f"ohlc::{sym}::{days}"
+        cache_key = f"ohlc_v2::{sym}::{days}"
         if not force_refresh:
-            cached = self.cache.get(cache_key, max_age_hours=4.0)
+            cached = self.cache.get(cache_key, max_age_hours=2.0)
             if cached is not None:
                 return cached
 
-        candidates: list[str] = []
-        if "BSE" in str(exchange_board).upper() or sym.isdigit():
-            bse_map = self.get_bse_scrip_id_map(force_refresh=False)
-            tckr = bse_map.get(sym) if sym.isdigit() else None
-            if tckr:
-                candidates.append(f"{tckr}.BO")
-            candidates.append(f"{sym}.BO")
-            if tckr:
-                candidates.append(f"{tckr}.NS")
-        else:
-            candidates.append(f"{sym}.NS")
-            candidates.append(f"{sym}.BO")
+        bse_map = self.get_bse_scrip_id_map(force_refresh=False)
+        rev_bse = {str(v).strip().upper(): str(k).strip() for k, v in bse_map.items() if v}
+        url_sym = extract_symbol_from_url(url_path).strip().upper() if url_path else ""
+        board_up = str(exchange_board or "").upper()
+        ist = _tz(_td(hours=5, minutes=30))
 
-        range_str = "2y" if days > 365 else "1y"
-        ohlc_rows: list[dict[str, Any]] = []
-        for ysym in candidates:
-            try:
-                resp = requests.get(
-                    f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}",
-                    params={"range": range_str, "interval": "1d"},
-                    headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
-                    timeout=4,
-                )
-                if not resp.ok:
-                    continue
-                res_list = (resp.json().get("chart") or {}).get("result") or []
-                if not res_list:
-                    continue
-                res0 = res_list[0]
-                ts_list = res0.get("timestamp") or []
-                quote = ((res0.get("indicators") or {}).get("quote") or [{}])[0]
-                opens = quote.get("open") or []
-                highs = quote.get("high") or []
-                lows = quote.get("low") or []
-                closes = quote.get("close") or []
-                vols = quote.get("volume") or []
-                from datetime import datetime as _dt, timezone as _tz
-                seen_dt: set[str] = set()
-                for i, ts in enumerate(ts_list):
-                    if ts is None or i >= len(closes) or closes[i] is None:
+        # Build prioritized (exchange, symbol) candidates for Groww
+        groww_candidates: list[tuple[str, str]] = []
+        bse_code = sym if sym.isdigit() else (url_sym if url_sym.isdigit() else rev_bse.get(sym, ""))
+        nse_sym = bse_map.get(sym, "") if sym.isdigit() else sym
+
+        if "BSE" in board_up or sym.isdigit():
+            if bse_code:
+                groww_candidates.append(("BSE", bse_code))
+            groww_candidates.append(("BSE", sym))
+            if nse_sym:
+                groww_candidates.append(("NSE", nse_sym))
+            if url_sym and url_sym not in {sym, bse_code, nse_sym}:
+                groww_candidates.append(("BSE" if url_sym.isdigit() else "NSE", url_sym))
+        else:
+            groww_candidates.append(("NSE", sym))
+            if url_sym and url_sym != sym:
+                groww_candidates.append(("BSE" if url_sym.isdigit() else "NSE", url_sym))
+            if bse_code:
+                groww_candidates.append(("BSE", bse_code))
+            groww_candidates.append(("BSE", sym))
+
+        # Deduplicate while preserving priority
+        seen_cands: set[tuple[str, str]] = set()
+        groww_unique: list[tuple[str, str]] = []
+        for ex, cd in groww_candidates:
+            if cd and (ex, cd) not in seen_cands:
+                seen_cands.add((ex, cd))
+                groww_unique.append((ex, cd))
+
+        by_date: dict[str, dict[str, Any]] = {}
+        ranges_to_fetch = ["all", "1y"] if days >= 365 else ["1y"]
+        for ex, cd in groww_unique:
+            matched_here = False
+            for rng in ranges_to_fetch:
+                try:
+                    resp = requests.get(
+                        f"https://groww.in/v1/api/charting_service/v2/chart/exchange/{ex}/segment/CASH/{cd}/{rng}",
+                        params={"intervalInDays": "1", "minimal": "false"},
+                        headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                        timeout=6,
+                    )
+                    if not resp.ok:
                         continue
-                    o = opens[i] if i < len(opens) else None
-                    h = highs[i] if i < len(highs) else None
-                    l = lows[i] if i < len(lows) else None
-                    c = closes[i]
-                    v = vols[i] if i < len(vols) else 0
-                    if None in (o, h, l, c):
+                    candles = resp.json().get("candles") or []
+                    if not candles:
                         continue
-                    d_str = _dt.fromtimestamp(int(ts), tz=_tz.utc).strftime("%Y-%m-%d")
-                    if d_str in seen_dt:
-                        continue
-                    seen_dt.add(d_str)
-                    ohlc_rows.append(
-                        {
+                    matched_here = True
+                    for item in candles:
+                        if not isinstance(item, (list, tuple)) or len(item) < 5:
+                            continue
+                        ts, o, h, l, c = item[0], item[1], item[2], item[3], item[4]
+                        v = item[5] if len(item) >= 6 else 0
+                        if None in (ts, o, h, l, c):
+                            continue
+                        o_f, h_f, l_f, c_f = float(o), float(h), float(l), float(c)
+                        if min(o_f, h_f, l_f, c_f) <= 0:
+                            continue
+                        d_str = _dt.fromtimestamp(int(ts), tz=ist).strftime("%Y-%m-%d")
+                        by_date[d_str] = {
                             "date": d_str,
-                            "open": round(float(o), 2),
-                            "high": round(float(h), 2),
-                            "low": round(float(l), 2),
-                            "close": round(float(c), 2),
+                            "open": round(o_f, 2),
+                            "high": round(max(h_f, o_f, c_f), 2),
+                            "low": round(min(l_f, o_f, c_f), 2),
+                            "close": round(c_f, 2),
                             "volume": int(v or 0),
                         }
-                    )
-                if ohlc_rows:
-                    break
-            except Exception:
-                continue
+                except Exception:
+                    continue
+            if matched_here and by_date:
+                break
 
-        self.cache.set(cache_key, "ohlc", ohlc_rows)
+        ohlc_rows = sorted(by_date.values(), key=lambda x: x["date"])
+
+        # Fallback to Yahoo Finance if Groww returned nothing
+        if not ohlc_rows:
+            y_candidates: list[str] = []
+            if "BSE" in board_up or sym.isdigit():
+                tckr = bse_map.get(sym) if sym.isdigit() else None
+                if tckr:
+                    y_candidates.append(f"{tckr}.BO")
+                y_candidates.append(f"{sym}.BO")
+                if tckr:
+                    y_candidates.append(f"{tckr}.NS")
+            else:
+                y_candidates.append(f"{sym}.NS")
+                y_candidates.append(f"{sym}.BO")
+
+            range_str = "2y" if days > 365 else "1y"
+            for ysym in y_candidates:
+                try:
+                    resp = requests.get(
+                        f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}",
+                        params={"range": range_str, "interval": "1d"},
+                        headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                        timeout=4,
+                    )
+                    if not resp.ok:
+                        continue
+                    res_list = (resp.json().get("chart") or {}).get("result") or []
+                    if not res_list:
+                        continue
+                    res0 = res_list[0]
+                    ts_list = res0.get("timestamp") or []
+                    quote = ((res0.get("indicators") or {}).get("quote") or [{}])[0]
+                    opens = quote.get("open") or []
+                    highs = quote.get("high") or []
+                    lows = quote.get("low") or []
+                    closes = quote.get("close") or []
+                    vols = quote.get("volume") or []
+                    seen_dt: set[str] = set()
+                    for i, ts in enumerate(ts_list):
+                        if ts is None or i >= len(closes) or closes[i] is None:
+                            continue
+                        o = opens[i] if i < len(opens) else None
+                        h = highs[i] if i < len(highs) else None
+                        l = lows[i] if i < len(lows) else None
+                        c = closes[i]
+                        v = vols[i] if i < len(vols) else 0
+                        if None in (o, h, l, c):
+                            continue
+                        d_str = _dt.fromtimestamp(int(ts), tz=ist).strftime("%Y-%m-%d")
+                        if d_str in seen_dt:
+                            continue
+                        seen_dt.add(d_str)
+                        ohlc_rows.append(
+                            {
+                                "date": d_str,
+                                "open": round(float(o), 2),
+                                "high": round(float(h), 2),
+                                "low": round(float(l), 2),
+                                "close": round(float(c), 2),
+                                "volume": int(v or 0),
+                            }
+                        )
+                    if ohlc_rows:
+                        break
+                except Exception:
+                    continue
+
+        if ohlc_rows:
+            self.cache.set(cache_key, "ohlc", ohlc_rows)
         return ohlc_rows
 
     def fetch_ath_price(
