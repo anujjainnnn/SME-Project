@@ -190,10 +190,81 @@ def _merge_price_and_ohlc_records(
     return [by_date[d] for d in sorted(by_date)]
 
 
+def _resample_price_and_ohlc(
+    chart_records: list[dict[str, Any]],
+    ohlc_records: list[dict[str, Any]],
+    interval: str = "Daily",
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resample daily Screener + OHLC records into Daily, Weekly, or Monthly bars."""
+    merged_daily = _merge_price_and_ohlc_records(chart_records, ohlc_records)
+    if interval == "Daily" or not merged_daily:
+        return merged_daily, list(ohlc_records or [])
+
+    ohlc_by_date = {str(r.get("date") or "")[:10]: r for r in (ohlc_records or []) if r.get("date")}
+    buckets: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for rec in merged_daily:
+        d_str = rec["date"]
+        try:
+            dt = datetime.strptime(d_str, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if interval == "Weekly":
+            iso = dt.isocalendar()
+            key = (int(iso.year), int(iso.week))
+        else:
+            key = (int(dt.year), int(dt.month))
+        buckets.setdefault(key, []).append(rec)
+
+    res_records: list[dict[str, Any]] = []
+    res_ohlc: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        grp = buckets[key]
+        last_rec = grp[-1]
+        end_date = last_rec["date"]
+
+        vols = [float(r["volume"]) for r in grp if r.get("volume") is not None]
+        tot_vol = sum(vols) if vols else None
+        delivs = [float(r["delivery_pct"]) for r in grp if r.get("delivery_pct") is not None]
+        avg_deliv = round(sum(delivs) / len(delivs), 1) if delivs else None
+
+        oh_grp = [ohlc_by_date[r["date"]] for r in grp if r["date"] in ohlc_by_date]
+        if oh_grp:
+            o_val = round(float(oh_grp[0]["open"]), 2)
+            h_val = round(max(float(x["high"]) for x in oh_grp), 2)
+            l_val = round(min(float(x["low"]) for x in oh_grp), 2)
+            c_val = round(float(oh_grp[-1]["close"]), 2)
+            res_ohlc.append(
+                {
+                    "date": end_date,
+                    "open": o_val,
+                    "high": h_val,
+                    "low": l_val,
+                    "close": c_val,
+                    "volume": int(tot_vol or 0),
+                }
+            )
+            cls_price = c_val
+        else:
+            cls_price = last_rec.get("price")
+
+        if cls_price is not None:
+            res_records.append(
+                {
+                    "date": end_date,
+                    "price": float(cls_price),
+                    "volume": tot_vol,
+                    "delivery_pct": avg_deliv,
+                }
+            )
+
+    return res_records, res_ohlc
+
+
 def _render_tradingview_lightweight_chart(
     df: pd.DataFrame,
     bundle: CompanyFullData,
     ohlc_records: list[dict[str, Any]] | None = None,
+    interval: str = "Daily",
     show_ema20: bool = True,
     show_dema20: bool = False,
     show_dema200: bool = True,
@@ -280,7 +351,8 @@ def _render_tradingview_lightweight_chart(
 
     chart_payload = _json.dumps(
         {
-            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)})",
+            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval}",
+            "interval": interval,
             "candleMode": candle_mode,
             "candles": candle_data,
             "line": line_data,
@@ -291,7 +363,6 @@ def _render_tradingview_lightweight_chart(
             "volume": vol_data,
             "rsi": rsi_data,
             "deliv": deliv_by_date,
-            "ath": float(bundle.technical.ath_high) if bundle.technical.ath_high else None,
         }
     )
 
@@ -525,19 +596,20 @@ def _render_tradingview_lightweight_chart(
               wickDownColor: '#000000',
               borderVisible: true,
               wickVisible: true,
+              priceLineVisible: false,
+              lastValueVisible: false,
             }});
             priceSeries.setData(P.candles);
           }} else {{
-            priceSeries = priceChart.addLineSeries({{ color: '#14213D', lineWidth: 2 }});
+            priceSeries = priceChart.addLineSeries({{
+              color: '#14213D',
+              lineWidth: 2,
+              priceLineVisible: false,
+              lastValueVisible: false,
+            }});
             priceSeries.setData(P.line);
           }}
 
-          if (P.ath) {{
-            priceSeries.createPriceLine({{
-              price: P.ath, color: '#94A3B8', lineWidth: 1,
-              lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'ATH',
-            }});
-          }}
           if (P.ema20 && P.ema20.length) {{
             e20Series = priceChart.addLineSeries({{ color: '#2563EB', lineWidth: 1.8, priceLineVisible: false, lastValueVisible: false }});
             e20Series.setData(P.ema20);
@@ -563,12 +635,12 @@ def _render_tradingview_lightweight_chart(
           }});
           volSeries.setData(P.volume);
 
-          // RSI (14) pane (lower panel 2) — strictly ONLY middle line at 55 (no 70/30 overbought/oversold lines)
+          // RSI (14) pane (lower panel 2) — strictly ONLY middle line at 55 (no 70/30 lines, no current RSI price line)
           rsiSeries = rsiChart.addLineSeries({{
             color: '#6D28D9',
             lineWidth: 1.8,
             priceLineVisible: false,
-            lastValueVisible: true,
+            lastValueVisible: false,
             autoscaleInfoProvider: (original) => {{
               const res = original();
               if (!res || !res.priceRange) return {{ priceRange: {{ minValue: 20, maxValue: 85 }} }};
@@ -629,9 +701,15 @@ def _render_tradingview_lightweight_chart(
             }});
           }});
 
-          // Default 1Y view (or fit all if < 1Y listed)
-          const activeBtn = document.querySelector('.tv-btn.active');
-          setRangeDays(365, activeBtn);
+          // Default 1Y for Daily, ALL for Weekly/Monthly so full structure is immediately visible
+          const btns = document.querySelectorAll('.tv-btn');
+          if (P.interval === 'Daily') {{
+            const activeBtn = document.querySelector('.tv-btn.active');
+            setRangeDays(365, activeBtn);
+          }} else {{
+            const allBtn = btns[btns.length - 1];
+            fitAll(allBtn);
+          }}
           updateLegend(null, null);
 
           new ResizeObserver(entries => {{
@@ -678,32 +756,44 @@ def render_price_chart(
     except Exception:
         ohlc_records = []
 
-    merged_records = _merge_price_and_ohlc_records(bundle.chart_df_records, ohlc_records)
-    df = compute_technical_dataframe(merged_records)
-    if df.empty:
-        st.info("No daily price chart data returned for this company.")
-        return
-
-    c_ctrl1, c_ctrl2, c_ctrl3, c_ctrl4, c_ctrl5 = st.columns([1.45, 0.9, 0.9, 0.95, 0.85])
-    chart_engine = c_ctrl1.radio(
+    c_top1, c_top2, _ = st.columns([1.6, 2.2, 2.2])
+    chart_engine = c_top1.radio(
         "Chart Style",
         ["Candlestick", "Classic Line"],
         horizontal=True,
         key=f"{key_prefix}_chart_engine_{bundle.symbol}",
         label_visibility="collapsed",
     )
-    show_ema20 = c_ctrl2.checkbox("20 EMA", value=True, key=f"{key_prefix}_ma_20e_{bundle.symbol}")
-    show_dema200 = c_ctrl3.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
-    show_dema20 = c_ctrl4.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
-    show_dma50 = c_ctrl5.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
+    interval = c_top2.radio(
+        "Timeframe",
+        ["Daily", "Weekly", "Monthly"],
+        horizontal=True,
+        key=f"{key_prefix}_tf_interval_{bundle.symbol}",
+        label_visibility="collapsed",
+    )
+
+    merged_records, tf_ohlc = _resample_price_and_ohlc(
+        bundle.chart_df_records, ohlc_records, interval=interval
+    )
+    df = compute_technical_dataframe(merged_records)
+    if df.empty:
+        st.info("No price chart data returned for this company.")
+        return
+
+    c_ma1, c_ma2, c_ma3, c_ma4, _ = st.columns([0.9, 1.0, 0.95, 0.95, 2.2])
+    show_ema20 = c_ma1.checkbox("20 EMA", value=True, key=f"{key_prefix}_ma_20e_{bundle.symbol}")
+    show_dema200 = c_ma2.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
+    show_dema20 = c_ma3.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
+    show_dma50 = c_ma4.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
 
     if chart_engine == "Candlestick":
-        if not ohlc_records:
-            st.caption("Daily OHLC candles unavailable for this ticker; showing daily close series with Volume & RSI.")
+        if not tf_ohlc:
+            st.caption("Daily OHLC unavailable from exchanges for this ticker; showing close series with Volume & RSI.")
         _render_tradingview_lightweight_chart(
             df=df,
             bundle=bundle,
-            ohlc_records=ohlc_records,
+            ohlc_records=tf_ohlc,
+            interval=interval,
             show_ema20=show_ema20,
             show_dema20=show_dema20,
             show_dema200=show_dema200,
@@ -731,16 +821,8 @@ def render_price_chart(
             fig_p.add_trace(
                 go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
             )
-        if bundle.technical.ath_high:
-            fig_p.add_hline(
-                y=bundle.technical.ath_high,
-                line_dash="dot",
-                line_color="#94A3B8",
-                annotation_text=f"ATH ₹{bundle.technical.ath_high}",
-                annotation_position="top left",
-            )
         fig_p.update_layout(
-            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
+            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval} — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
             height=360,
             margin=dict(l=16, r=16, t=62, b=18),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
