@@ -880,7 +880,7 @@ class ScreenerClient:
         sym = str(symbol or "").strip().upper()
         if not sym:
             return []
-        cache_key = f"ohlc_v2::{sym}::{days}"
+        cache_key = f"ohlc_v3::{sym}::{days}"
         if not force_refresh:
             cached = self.cache.get(cache_key, max_age_hours=2.0)
             if cached is not None:
@@ -930,7 +930,11 @@ class ScreenerClient:
                     resp = requests.get(
                         f"https://groww.in/v1/api/charting_service/v2/chart/exchange/{ex}/segment/CASH/{cd}/{rng}",
                         params={"intervalInDays": "1", "minimal": "false"},
-                        headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                        headers={
+                            "User-Agent": DEFAULT_HEADERS["User-Agent"],
+                            "Accept": "application/json, text/plain, */*",
+                            "Referer": "https://groww.in/",
+                        },
                         timeout=6,
                     )
                     if not resp.ok:
@@ -965,7 +969,77 @@ class ScreenerClient:
 
         ohlc_rows = sorted(by_date.values(), key=lambda x: x["date"])
 
-        # Fallback to Yahoo Finance if Groww returned nothing
+        # Fallback 2: Moneycontrol TradingView UDF API (covers NSE symbols & BSE scrip codes)
+        if not ohlc_rows:
+            import time as _tm
+
+            mc_cands: list[str] = []
+            for cd in [bse_code, sym, url_sym, nse_sym]:
+                if cd and cd not in mc_cands:
+                    mc_cands.append(cd)
+            to_ts = int(_tm.time()) + 86400
+            from_ts = to_ts - (max(days, 365) * 4 * 86400)
+            mc_headers = {
+                "User-Agent": DEFAULT_HEADERS["User-Agent"],
+                "Accept": "application/json",
+                "Referer": "https://www.moneycontrol.com/",
+            }
+            for mcsym in mc_cands:
+                try:
+                    resp = requests.get(
+                        "https://priceapi.moneycontrol.com/techCharts/indianMarket/stock/history",
+                        params={
+                            "symbol": mcsym,
+                            "resolution": "1D",
+                            "from": str(from_ts),
+                            "to": str(to_ts),
+                            "countback": "1500",
+                            "currencyCode": "INR",
+                        },
+                        headers=mc_headers,
+                        timeout=6,
+                    )
+                    if not resp.ok or not resp.text.strip().startswith("{"):
+                        continue
+                    mc_data = resp.json()
+                    if mc_data.get("s") != "ok":
+                        continue
+                    ts_l = mc_data.get("t") or []
+                    o_l = mc_data.get("o") or []
+                    h_l = mc_data.get("h") or []
+                    l_l = mc_data.get("l") or []
+                    c_l = mc_data.get("c") or []
+                    v_l = mc_data.get("v") or []
+                    mc_by_date: dict[str, dict[str, Any]] = {}
+                    for i, ts in enumerate(ts_l):
+                        if ts is None or i >= len(c_l) or c_l[i] is None:
+                            continue
+                        o_v = o_l[i] if i < len(o_l) else None
+                        h_v = h_l[i] if i < len(h_l) else None
+                        l_v = l_l[i] if i < len(l_l) else None
+                        c_v = c_l[i]
+                        v_v = v_l[i] if i < len(v_l) else 0
+                        if None in (o_v, h_v, l_v, c_v):
+                            continue
+                        o_f, h_f, l_f, c_f = float(o_v), float(h_v), float(l_v), float(c_v)
+                        if min(o_f, h_f, l_f, c_f) <= 0:
+                            continue
+                        d_str = _dt.fromtimestamp(int(ts), tz=ist).strftime("%Y-%m-%d")
+                        mc_by_date[d_str] = {
+                            "date": d_str,
+                            "open": round(o_f, 2),
+                            "high": round(max(h_f, o_f, c_f), 2),
+                            "low": round(min(l_f, o_f, c_f), 2),
+                            "close": round(c_f, 2),
+                            "volume": int(v_v or 0),
+                        }
+                    if mc_by_date:
+                        ohlc_rows = sorted(mc_by_date.values(), key=lambda x: x["date"])
+                        break
+                except Exception:
+                    continue
+
+        # Fallback 3: Yahoo Finance if Groww & Moneycontrol returned nothing
         if not ohlc_rows:
             y_candidates: list[str] = []
             if "BSE" in board_up or sym.isdigit():
@@ -985,7 +1059,11 @@ class ScreenerClient:
                     resp = requests.get(
                         f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}",
                         params={"range": range_str, "interval": "1d"},
-                        headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                        headers={
+                            "User-Agent": DEFAULT_HEADERS["User-Agent"],
+                            "Accept": "application/json, text/plain, */*",
+                            "Referer": "https://groww.in/",
+                        },
                         timeout=4,
                     )
                     if not resp.ok:

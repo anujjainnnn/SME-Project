@@ -32,7 +32,7 @@ from views.fixed_table import apply_fixed_table_sort, render_fixed_clickable_tab
 
 
 @st.cache_resource
-def _get_client(_ver: int = 5) -> ScreenerClient:
+def _get_client(_ver: int = 6) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 

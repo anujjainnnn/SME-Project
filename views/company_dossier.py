@@ -664,16 +664,19 @@ def render_price_chart(
     client: ScreenerClient | None = None,
 ) -> None:
     ohlc_records: list[dict[str, Any]] = []
-    if client is not None and hasattr(client, "fetch_ohlc_series"):
-        try:
-            ohlc_records = client.fetch_ohlc_series(
-                bundle.symbol,
-                exchange_board=bundle.exchange_board,
-                days=365,
-                url_path=bundle.url_path,
-            )
-        except Exception:
-            ohlc_records = []
+    active_client = client
+    if active_client is None or type(active_client) is not ScreenerClient:
+        db_path = getattr(getattr(active_client, "cache", None), "db_path", "data/sme_cache.db")
+        active_client = ScreenerClient(cache_path=str(db_path), min_request_interval_sec=0.35)
+    try:
+        ohlc_records = active_client.fetch_ohlc_series(
+            bundle.symbol,
+            exchange_board=bundle.exchange_board,
+            days=365,
+            url_path=bundle.url_path,
+        )
+    except Exception:
+        ohlc_records = []
 
     merged_records = _merge_price_and_ohlc_records(bundle.chart_df_records, ohlc_records)
     df = compute_technical_dataframe(merged_records)

@@ -43,7 +43,7 @@ STAGES = [
 
 
 @st.cache_resource
-def _client(_ver: int = 3) -> ScreenerClient:
+def _client(_ver: int = 4) -> ScreenerClient:
     return ScreenerClient(cache_path="data/sme_cache.db", min_request_interval_sec=0.35)
 
 
