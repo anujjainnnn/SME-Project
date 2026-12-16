@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json as _json
 from datetime import datetime
 from typing import Any
 
@@ -10,6 +11,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
 
 from sme_scanner.models import CompanyFullData
 from sme_scanner.research_pipeline import fetch_research_context
@@ -164,46 +166,370 @@ def _render_expandable_table(
                     st.caption(f"Could not load {clean_lbl} breakdown: {exc}")
 
 
-def render_price_chart(bundle: CompanyFullData, key_prefix: str = "dos") -> None:
+def _render_tradingview_lightweight_chart(
+    df: pd.DataFrame,
+    bundle: CompanyFullData,
+    ohlc_records: list[dict[str, Any]] | None = None,
+    use_candles: bool = True,
+    show_dema20: bool = True,
+    show_dema200: bool = True,
+    show_dma50: bool = True,
+) -> None:
+    """Render an interactive TradingView Lightweight Charts (v4) widget with DEMA/DMA & volume overlays."""
+    ohlc_by_date = {str(r["date"]): r for r in (ohlc_records or []) if r.get("date")}
+    has_ohlc = bool(ohlc_by_date)
+    candle_mode = bool(use_candles and has_ohlc)
+
+    candle_data: list[dict[str, Any]] = []
+    line_data: list[dict[str, Any]] = []
+    dema20_data: list[dict[str, Any]] = []
+    dema200_data: list[dict[str, Any]] = []
+    dma50_data: list[dict[str, Any]] = []
+    vol_data: list[dict[str, Any]] = []
+    deliv_by_date: dict[str, float | None] = {}
+
+    for _, row in df.iterrows():
+        d_str = row["date"].strftime("%Y-%m-%d")
+        cls_val = round(float(row["price"]), 2)
+        deliv_by_date[d_str] = round(float(row["delivery_pct"]), 1) if pd.notna(row["delivery_pct"]) else None
+
+        oh = ohlc_by_date.get(d_str)
+        if candle_mode and oh:
+            candle_data.append(
+                {
+                    "time": d_str,
+                    "open": oh["open"],
+                    "high": oh["high"],
+                    "low": oh["low"],
+                    "close": oh["close"],
+                }
+            )
+            up = oh["close"] >= oh["open"]
+            vol_clr = "rgba(15, 118, 110, 0.35)" if up else "rgba(220, 38, 38, 0.32)"
+        else:
+            line_data.append({"time": d_str, "value": cls_val})
+            vol_clr = "rgba(20, 33, 61, 0.25)"
+
+        if pd.notna(row["volume"]):
+            vol_data.append({"time": d_str, "value": float(row["volume"]), "color": vol_clr})
+        if show_dema20 and pd.notna(row["dema20"]):
+            dema20_data.append({"time": d_str, "value": round(float(row["dema20"]), 2)})
+        if show_dema200 and pd.notna(row["dema200"]):
+            dema200_data.append({"time": d_str, "value": round(float(row["dema200"]), 2)})
+        if show_dma50 and pd.notna(row["dma50"]):
+            dma50_data.append({"time": d_str, "value": round(float(row["dma50"]), 2)})
+
+    chart_payload = _json.dumps(
+        {
+            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)})",
+            "candleMode": candle_mode,
+            "candles": candle_data,
+            "line": line_data,
+            "dema20": dema20_data,
+            "dema200": dema200_data,
+            "dma50": dma50_data,
+            "volume": vol_data,
+            "deliv": deliv_by_date,
+            "ath": float(bundle.technical.ath_high) if bundle.technical.ath_high else None,
+        }
+    )
+
+    html_doc = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8" />
+      <style>
+        html, body {{
+          margin: 0; padding: 0; background: #FFFFFF;
+          font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          color: #14213D; overflow: hidden;
+        }}
+        .tv-wrap {{
+          border: 1px solid #E2DFD7; border-radius: 8px; background: #FFFFFF; padding: 8px 10px 6px 10px;
+        }}
+        .tv-top {{
+          display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+          gap: 8px; margin-bottom: 6px; font-size: 12px;
+        }}
+        .tv-legend {{
+          display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 11.5px; color: #334155;
+        }}
+        .tv-title {{ font-weight: 700; color: #14213D; font-size: 13px; }}
+        .tv-btns {{ display: flex; gap: 4px; }}
+        .tv-btn {{
+          background: #F8F7F4; border: 1px solid #E2DFD7; color: #334155;
+          border-radius: 4px; padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer;
+        }}
+        .tv-btn:hover, .tv-btn.active {{
+          background: #14213D; color: #FFFFFF; border-color: #14213D;
+        }}
+        #tv-chart {{ width: 100%; height: 375px; }}
+        .tv-err {{ padding: 18px; color: #64748B; font-size: 13px; text-align: center; }}
+      </style>
+    </head>
+    <body>
+      <div class="tv-wrap">
+        <div class="tv-top">
+          <div class="tv-legend">
+            <span class="tv-title" id="tv-title"></span>
+            <span id="tv-ohlc"></span>
+            <span style="color:#0F766E;" id="tv-d20"></span>
+            <span style="color:#B89348;" id="tv-d200"></span>
+            <span style="color:#D97706;" id="tv-d50"></span>
+            <span style="color:#64748B;" id="tv-vol"></span>
+          </div>
+          <div class="tv-btns">
+            <button class="tv-btn" onclick="setRangeDays(30, this)">1M</button>
+            <button class="tv-btn" onclick="setRangeDays(90, this)">3M</button>
+            <button class="tv-btn" onclick="setRangeDays(180, this)">6M</button>
+            <button class="tv-btn active" onclick="setRangeDays(365, this)">1Y</button>
+            <button class="tv-btn" onclick="fitAll(this)">ALL</button>
+          </div>
+        </div>
+        <div id="tv-chart"></div>
+      </div>
+      <script>
+        const P = {chart_payload};
+        function loadScript(src, cb, errCb) {{
+          const s = document.createElement('script');
+          s.src = src; s.onload = cb; s.onerror = errCb;
+          document.head.appendChild(s);
+        }}
+        let chart = null, priceSeries = null, d20Series = null, d200Series = null, d50Series = null, volSeries = null;
+        function updateLegend(param) {{
+          const titleEl = document.getElementById('tv-title');
+          const ohlcEl = document.getElementById('tv-ohlc');
+          const d20El = document.getElementById('tv-d20');
+          const d200El = document.getElementById('tv-d200');
+          const d50El = document.getElementById('tv-d50');
+          const volEl = document.getElementById('tv-vol');
+          titleEl.textContent = P.title;
+
+          const baseArr = P.candleMode ? P.candles : P.line;
+          if (!baseArr || !baseArr.length) return;
+          const lastBar = baseArr[baseArr.length - 1];
+          let tStr = lastBar.time;
+          let pv = param && param.seriesData ? param.seriesData.get(priceSeries) : null;
+          if (param && param.time) tStr = String(param.time);
+
+          if (!pv) pv = lastBar;
+          if (P.candleMode && pv && pv.open !== undefined) {{
+            ohlcEl.innerHTML = `<span style="color:#64748B">${{tStr}}</span> · O <b>₹${{pv.open}}</b> H <b>₹${{pv.high}}</b> L <b>₹${{pv.low}}</b> C <b>₹${{pv.close}}</b>`;
+          }} else if (pv && pv.value !== undefined) {{
+            ohlcEl.innerHTML = `<span style="color:#64748B">${{tStr}}</span> · Close <b>₹${{pv.value}}</b>`;
+          }}
+
+          const getVal = (ser, arr) => {{
+            if (param && param.seriesData && ser) {{
+              const d = param.seriesData.get(ser);
+              if (d && d.value !== undefined) return d.value;
+            }}
+            return arr && arr.length ? arr[arr.length - 1].value : null;
+          }};
+          const v20 = getVal(d20Series, P.dema20);
+          const v200 = getVal(d200Series, P.dema200);
+          const v50 = getVal(d50Series, P.dma50);
+          d20El.textContent = v20 !== null ? `20DEMA: ₹${{v20}}` : '';
+          d200El.textContent = v200 !== null ? `200DEMA: ₹${{v200}}` : '';
+          d50El.textContent = v50 !== null ? `50DMA: ₹${{v50}}` : '';
+
+          const deliv = P.deliv ? P.deliv[tStr] : null;
+          const vv = getVal(volSeries, P.volume);
+          const volTxt = vv !== null ? `Vol: ${{Math.round(vv).toLocaleString()}}` : '';
+          const delTxt = deliv !== null && deliv !== undefined ? `Deliv: ${{deliv}}%` : '';
+          volEl.textContent = [volTxt, delTxt].filter(Boolean).join(' · ');
+        }}
+
+        function setRangeDays(days, btn) {{
+          if (!chart) return;
+          document.querySelectorAll('.tv-btn').forEach(b => b.classList.remove('active'));
+          if (btn) btn.classList.add('active');
+          const baseArr = P.candleMode ? P.candles : P.line;
+          if (!baseArr.length) return;
+          const lastDate = new Date(baseArr[baseArr.length - 1].time);
+          const fromDate = new Date(lastDate.getTime() - days * 86400000);
+          chart.timeScale().setVisibleRange({{
+            from: fromDate.toISOString().slice(0, 10),
+            to: lastDate.toISOString().slice(0, 10),
+          }});
+        }}
+        function fitAll(btn) {{
+          if (!chart) return;
+          document.querySelectorAll('.tv-btn').forEach(b => b.classList.remove('active'));
+          if (btn) btn.classList.add('active');
+          chart.timeScale().fitContent();
+        }}
+
+        function initChart() {{
+          const el = document.getElementById('tv-chart');
+          if (!window.LightweightCharts) {{
+            el.innerHTML = '<div class="tv-err">Could not load TradingView Lightweight Charts script from CDN. Switch to Classic View below.</div>';
+            return;
+          }}
+          chart = LightweightCharts.createChart(el, {{
+            width: el.clientWidth,
+            height: 375,
+            layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#334155', fontSize: 11 }},
+            grid: {{ vertLines: {{ color: '#F1F5F9' }}, horzLines: {{ color: '#F1F5F9' }} }},
+            rightPriceScale: {{ borderColor: '#E2DFD7' }},
+            timeScale: {{ borderColor: '#E2DFD7', timeVisible: false }},
+            crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
+            handleScroll: {{ mouseWheel: false, pressedMouseMove: true }},
+            handleScale: {{ mouseWheel: false, pinch: true }},
+          }});
+
+          if (P.candleMode && P.candles.length) {{
+            priceSeries = chart.addCandlestickSeries({{
+              upColor: '#0F766E', downColor: '#DC2626',
+              borderUpColor: '#0F766E', borderDownColor: '#DC2626',
+              wickUpColor: '#0F766E', wickDownColor: '#DC2626',
+            }});
+            priceSeries.setData(P.candles);
+          }} else {{
+            priceSeries = chart.addAreaSeries({{
+              lineColor: '#14213D', lineWidth: 2,
+              topColor: 'rgba(20, 33, 61, 0.14)', bottomColor: 'rgba(20, 33, 61, 0.01)',
+            }});
+            priceSeries.setData(P.line);
+          }}
+
+          if (P.ath) {{
+            priceSeries.createPriceLine({{
+              price: P.ath, color: '#94A3B8', lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'ATH',
+            }});
+          }}
+          if (P.dema20 && P.dema20.length) {{
+            d20Series = chart.addLineSeries({{ color: '#0F766E', lineWidth: 1.6, priceLineVisible: false, lastValueVisible: false }});
+            d20Series.setData(P.dema20);
+          }}
+          if (P.dema200 && P.dema200.length) {{
+            d200Series = chart.addLineSeries({{ color: '#B89348', lineWidth: 1.6, lineStyle: LightweightCharts.LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false }});
+            d200Series.setData(P.dema200);
+          }}
+          if (P.dma50 && P.dma50.length) {{
+            d50Series = chart.addLineSeries({{ color: '#D97706', lineWidth: 1.2, lineStyle: LightweightCharts.LineStyle.Dotted, priceLineVisible: false, lastValueVisible: false }});
+            d50Series.setData(P.dma50);
+          }}
+          if (P.volume && P.volume.length) {{
+            volSeries = chart.addHistogramSeries({{
+              priceFormat: {{ type: 'volume' }}, priceScaleId: '',
+            }});
+            volSeries.priceScale().applyOptions({{ scaleMargins: {{ top: 0.80, bottom: 0 }} }});
+            volSeries.setData(P.volume);
+          }}
+
+          chart.timeScale().fitContent();
+          updateLegend(null);
+          chart.subscribeCrosshairMove(updateLegend);
+          new ResizeObserver(entries => {{
+            for (const entry of entries) {{
+              chart.applyOptions({{ width: entry.contentRect.width }});
+            }}
+          }}).observe(el);
+        }}
+
+        loadScript(
+          'https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js',
+          initChart,
+          () => loadScript(
+            'https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js',
+            initChart,
+            initChart
+          )
+        );
+      </script>
+    </body>
+    </html>
+    """
+    components.html(html_doc, height=438, scrolling=False)
+
+
+def render_price_chart(
+    bundle: CompanyFullData,
+    key_prefix: str = "dos",
+    client: ScreenerClient | None = None,
+) -> None:
     df = compute_technical_dataframe(bundle.chart_df_records)
     if df.empty:
         st.info("No daily price chart data returned by Screener.in for this company.")
         return
 
-    # 1. Clean Price & DEMA Chart (spacious, zero overlapping titles/legends)
-    fig_p = go.Figure()
-    fig_p.add_trace(
-        go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2.2))
+    ohlc_records: list[dict[str, Any]] = []
+    if client is not None and hasattr(client, "fetch_ohlc_series"):
+        try:
+            ohlc_records = client.fetch_ohlc_series(
+                bundle.symbol, exchange_board=bundle.exchange_board, days=365
+            )
+        except Exception:
+            ohlc_records = []
+
+    c_ctrl1, c_ctrl2, c_ctrl3, c_ctrl4, c_ctrl5 = st.columns([1.4, 1.1, 1.0, 1.0, 1.0])
+    chart_engine = c_ctrl1.radio(
+        "Chart Style",
+        ["Lightweight Chart", "Classic Line"],
+        horizontal=True,
+        key=f"{key_prefix}_chart_engine_{bundle.symbol}",
+        label_visibility="collapsed",
     )
-    if df["dema20"].notna().any():
+    use_candles = False
+    if chart_engine == "Lightweight Chart":
+        use_candles = c_ctrl2.checkbox(
+            "Candles (OHLC)" if ohlc_records else "Close Area (OHLC N/A)",
+            value=bool(ohlc_records),
+            disabled=not bool(ohlc_records),
+            key=f"{key_prefix}_lw_candles_{bundle.symbol}",
+        )
+    show_dema20 = c_ctrl3.checkbox("20 DEMA", value=True, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
+    show_dema200 = c_ctrl4.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
+    show_dma50 = c_ctrl5.checkbox("50 DMA", value=True, key=f"{key_prefix}_ma_50_{bundle.symbol}")
+
+    if chart_engine == "Lightweight Chart":
+        _render_tradingview_lightweight_chart(
+            df=df,
+            bundle=bundle,
+            ohlc_records=ohlc_records,
+            use_candles=use_candles,
+            show_dema20=show_dema20,
+            show_dema200=show_dema200,
+            show_dma50=show_dma50,
+        )
+    else:
+        # Classic Plotly Price & DEMA Chart
+        fig_p = go.Figure()
         fig_p.add_trace(
-            go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6))
+            go.Scatter(x=df["date"], y=df["price"], name="Price", line=dict(color="#14213D", width=2.2))
         )
-    if df["dema200"].notna().any():
-        fig_p.add_trace(
-            go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash"))
+        if show_dema20 and df["dema20"].notna().any():
+            fig_p.add_trace(
+                go.Scatter(x=df["date"], y=df["dema20"], name="20 DEMA", line=dict(color="#0F766E", width=1.6))
+            )
+        if show_dema200 and df["dema200"].notna().any():
+            fig_p.add_trace(
+                go.Scatter(x=df["date"], y=df["dema200"], name="200 DEMA", line=dict(color="#B89348", width=1.6, dash="dash"))
+            )
+        if show_dma50 and df["dma50"].notna().any():
+            fig_p.add_trace(
+                go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
+            )
+        if bundle.technical.ath_high:
+            fig_p.add_hline(
+                y=bundle.technical.ath_high,
+                line_dash="dot",
+                line_color="#94A3B8",
+                annotation_text=f"ATH ₹{bundle.technical.ath_high}",
+                annotation_position="top left",
+            )
+        fig_p.update_layout(
+            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
+            height=360,
+            margin=dict(l=16, r=16, t=62, b=18),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
+            hovermode="x unified",
+            yaxis_title="Price (₹)",
         )
-    if df["dma50"].notna().any():
-        fig_p.add_trace(
-            go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
-        )
-    if bundle.technical.ath_high:
-        fig_p.add_hline(
-            y=bundle.technical.ath_high,
-            line_dash="dot",
-            line_color="#94A3B8",
-            annotation_text=f"ATH ₹{bundle.technical.ath_high}",
-            annotation_position="top left",
-        )
-    fig_p.update_layout(
-        title=dict(text=f"{bundle.name} ({bundle.symbol}) — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
-        height=360,
-        margin=dict(l=16, r=16, t=62, b=18),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
-        hovermode="x unified",
-        yaxis_title="Price (₹)",
-    )
-    show_clean_chart(fig_p, key=f"{key_prefix}_price_chart_{bundle.symbol}")
+        show_clean_chart(fig_p, key=f"{key_prefix}_price_chart_{bundle.symbol}")
 
     # 2. Separate Volume & Delivery % + RSI row (cleanly spaced side by side)
     c_vol, c_rsi = st.columns(2)
@@ -461,7 +787,7 @@ def render_screener_dossier(
         )
 
         with d_tabs[0]:
-            render_price_chart(bundle, key_prefix=key_prefix)
+            render_price_chart(bundle, key_prefix=key_prefix, client=client)
 
         with d_tabs[1]:
             fl1, fl2 = st.columns(2)

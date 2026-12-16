@@ -866,6 +866,93 @@ class ScreenerClient:
             self.cache.set(cache_key, "chart", records)
         return records
 
+    def fetch_ohlc_series(
+        self,
+        symbol: str,
+        exchange_board: str = "",
+        days: int = 365,
+        force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Fetch optional daily OHLC candlesticks via Yahoo Finance (cached 4h in SQLite; [] if unlisted)."""
+        sym = str(symbol or "").strip().upper()
+        if not sym:
+            return []
+        cache_key = f"ohlc::{sym}::{days}"
+        if not force_refresh:
+            cached = self.cache.get(cache_key, max_age_hours=4.0)
+            if cached is not None:
+                return cached
+
+        candidates: list[str] = []
+        if "BSE" in str(exchange_board).upper() or sym.isdigit():
+            bse_map = self.get_bse_scrip_id_map(force_refresh=False)
+            tckr = bse_map.get(sym) if sym.isdigit() else None
+            if tckr:
+                candidates.append(f"{tckr}.BO")
+            candidates.append(f"{sym}.BO")
+            if tckr:
+                candidates.append(f"{tckr}.NS")
+        else:
+            candidates.append(f"{sym}.NS")
+            candidates.append(f"{sym}.BO")
+
+        range_str = "2y" if days > 365 else "1y"
+        ohlc_rows: list[dict[str, Any]] = []
+        for ysym in candidates:
+            try:
+                resp = requests.get(
+                    f"https://query1.finance.yahoo.com/v8/finance/chart/{ysym}",
+                    params={"range": range_str, "interval": "1d"},
+                    headers={"User-Agent": DEFAULT_HEADERS["User-Agent"]},
+                    timeout=4,
+                )
+                if not resp.ok:
+                    continue
+                res_list = (resp.json().get("chart") or {}).get("result") or []
+                if not res_list:
+                    continue
+                res0 = res_list[0]
+                ts_list = res0.get("timestamp") or []
+                quote = ((res0.get("indicators") or {}).get("quote") or [{}])[0]
+                opens = quote.get("open") or []
+                highs = quote.get("high") or []
+                lows = quote.get("low") or []
+                closes = quote.get("close") or []
+                vols = quote.get("volume") or []
+                from datetime import datetime as _dt, timezone as _tz
+                seen_dt: set[str] = set()
+                for i, ts in enumerate(ts_list):
+                    if ts is None or i >= len(closes) or closes[i] is None:
+                        continue
+                    o = opens[i] if i < len(opens) else None
+                    h = highs[i] if i < len(highs) else None
+                    l = lows[i] if i < len(lows) else None
+                    c = closes[i]
+                    v = vols[i] if i < len(vols) else 0
+                    if None in (o, h, l, c):
+                        continue
+                    d_str = _dt.fromtimestamp(int(ts), tz=_tz.utc).strftime("%Y-%m-%d")
+                    if d_str in seen_dt:
+                        continue
+                    seen_dt.add(d_str)
+                    ohlc_rows.append(
+                        {
+                            "date": d_str,
+                            "open": round(float(o), 2),
+                            "high": round(float(h), 2),
+                            "low": round(float(l), 2),
+                            "close": round(float(c), 2),
+                            "volume": int(v or 0),
+                        }
+                    )
+                if ohlc_rows:
+                    break
+            except Exception:
+                continue
+
+        self.cache.set(cache_key, "ohlc", ohlc_rows)
+        return ohlc_rows
+
     def fetch_ath_price(
         self,
         screener_id: str,

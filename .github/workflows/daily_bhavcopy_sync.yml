@@ -2,9 +2,9 @@ name: Daily NSE + BSE Bhavcopy Sync
 
 on:
   schedule:
-    # Mon-Fri at 13:45 UTC (19:15 IST) + backup window at 15:15 UTC (20:45 IST)
+    # Mon-Fri at 11:20 UTC (4:50 PM IST) + backup window at 13:45 UTC (7:15 PM IST)
+    - cron: "20 11 * * 1-5"
     - cron: "45 13 * * 1-5"
-    - cron: "15 15 * * 1-5"
   workflow_dispatch:
   push:
     branches: [main]
@@ -42,6 +42,7 @@ jobs:
             echo "No Bhavcopy changes to commit."
           else
             git commit -m "chore: daily automated NSE + BSE Bhavcopy SME sync"
+            git pull --rebase origin main || true
             git push
           fi
 
@@ -75,5 +76,6 @@ jobs:
             echo "No deep-audit changes to commit."
           else
             git commit -m "chore: refresh pre-audited SME Techno-Funda snapshot"
+            git pull --rebase origin main || true
             git push
           fi
