@@ -367,12 +367,32 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+import inspect as _inspect
+
 pages = [
-    st.Page(discovery_scanner.render, title="SME Discovery", icon=":material/travel_explore:", url_path="discovery", default=True),
+    st.Page(discovery_scanner.render, title="SME Discovery", icon=":material/travel_explore:", url_path="", default=True),
     st.Page(intraday_pulse.render, title="Intraday Pulse", icon=":material/bolt:", url_path="intraday"),
     st.Page(six_stage_process.render, title="Research Process", icon=":material/account_tree:", url_path="process"),
     st.Page(research_desk.render, title="Ideas, Concalls & Ledger", icon=":material/library_books:", url_path="desk"),
 ]
+
+# Keep legacy & root-alias routes working silently so old bookmarks or /discovery never trigger "Page not found"
+if "visibility" in _inspect.signature(st.Page).parameters:
+    _alias_routes = [
+        (discovery_scanner.render, "SME Discovery", "discovery"),
+        (discovery_scanner.render, "SME Discovery", "app"),
+        (discovery_scanner.render, "SME Discovery", "SME_Discovery"),
+        (discovery_scanner.render, "SME Discovery", "scanner"),
+        (discovery_scanner.render, "SME Discovery", "watchlist"),
+        (intraday_pulse.render, "Intraday Pulse", "Intraday_SME_Dashboard"),
+        (intraday_pulse.render, "Intraday Pulse", "1_Intraday_SME_Dashboard"),
+        (six_stage_process.render, "Research Process", "Research_Pipeline"),
+        (six_stage_process.render, "Research Process", "2_Research_Pipeline"),
+        (research_desk.render, "Ideas, Concalls & Ledger", "Research_Suite_Tracker"),
+        (research_desk.render, "Ideas, Concalls & Ledger", "3_Research_Suite_Tracker"),
+    ]
+    for _fn, _title, _upath in _alias_routes:
+        pages.append(st.Page(_fn, title=_title, url_path=_upath, visibility="hidden"))
 
 # Show live background audit status on every page so user knows it did not stop
 _audit_mgr = discovery_scanner._get_audit_manager()
