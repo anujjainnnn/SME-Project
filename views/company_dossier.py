@@ -775,6 +775,48 @@ def _render_tradingview_lightweight_chart(
     components.html(html_doc, height=672, scrolling=False)
 
 
+def _today_ist_str() -> str:
+    from datetime import timedelta, timezone
+
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+
+
+def _load_today_chart_prefs(client: ScreenerClient) -> dict[str, Any]:
+    """Load today's sticky chart style/timeframe/MA preferences (resets cleanly next day)."""
+    today_str = _today_ist_str()
+    defaults: dict[str, Any] = {
+        "day": today_str,
+        "engine": "Candlestick",
+        "interval": "Daily",
+        "ema20": True,
+        "dema200": True,
+        "dema20": False,
+        "dma50": False,
+    }
+    sess = st.session_state.get("chart_prefs_v1")
+    if isinstance(sess, dict) and sess.get("day") == today_str:
+        merged = dict(defaults)
+        merged.update(sess)
+        return merged
+
+    cached = client.cache.get(f"chart_prefs_v1::{today_str}", max_age_hours=24.0)
+    if isinstance(cached, dict) and cached.get("day") == today_str:
+        merged = dict(defaults)
+        merged.update(cached)
+        st.session_state["chart_prefs_v1"] = merged
+        return merged
+
+    st.session_state["chart_prefs_v1"] = defaults
+    return defaults
+
+
+def _on_chart_pref_change(widget_key: str, pref_field: str, client: ScreenerClient) -> None:
+    prefs = _load_today_chart_prefs(client)
+    prefs[pref_field] = st.session_state.get(widget_key)
+    st.session_state["chart_prefs_v1"] = prefs
+    client.cache.set(f"chart_prefs_v1::{prefs['day']}", "state", prefs)
+
+
 def render_price_chart(
     bundle: CompanyFullData,
     key_prefix: str = "dos",
@@ -795,19 +837,38 @@ def render_price_chart(
     except Exception:
         ohlc_records = []
 
+    prefs = _load_today_chart_prefs(active_client)
+    k_eng = f"{key_prefix}_chart_engine"
+    k_tf = f"{key_prefix}_tf_interval"
+    k_e20 = f"{key_prefix}_ma_20e"
+    k_d200 = f"{key_prefix}_ma_200d"
+    k_d20 = f"{key_prefix}_ma_20d"
+    k_d50 = f"{key_prefix}_ma_50"
+
+    st.session_state[k_eng] = prefs["engine"]
+    st.session_state[k_tf] = prefs["interval"]
+    st.session_state[k_e20] = bool(prefs["ema20"])
+    st.session_state[k_d200] = bool(prefs["dema200"])
+    st.session_state[k_d20] = bool(prefs["dema20"])
+    st.session_state[k_d50] = bool(prefs["dma50"])
+
     c_top1, c_top2, _ = st.columns([2.4, 2.0, 1.2])
     chart_engine = c_top1.radio(
         "Chart Style",
         ["Candlestick", "Heikin Ashi", "Classic Line"],
         horizontal=True,
-        key=f"{key_prefix}_chart_engine_{bundle.symbol}",
+        key=k_eng,
+        on_change=_on_chart_pref_change,
+        args=(k_eng, "engine", active_client),
         label_visibility="collapsed",
     )
     interval = c_top2.radio(
         "Timeframe",
         ["Daily", "Weekly", "Monthly"],
         horizontal=True,
-        key=f"{key_prefix}_tf_interval_{bundle.symbol}",
+        key=k_tf,
+        on_change=_on_chart_pref_change,
+        args=(k_tf, "interval", active_client),
         label_visibility="collapsed",
     )
 
@@ -820,10 +881,30 @@ def render_price_chart(
         return
 
     c_ma1, c_ma2, c_ma3, c_ma4, _ = st.columns([0.9, 1.0, 0.95, 0.95, 2.2])
-    show_ema20 = c_ma1.checkbox("20 EMA", value=True, key=f"{key_prefix}_ma_20e_{bundle.symbol}")
-    show_dema200 = c_ma2.checkbox("200 DEMA", value=True, key=f"{key_prefix}_ma_200d_{bundle.symbol}")
-    show_dema20 = c_ma3.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
-    show_dma50 = c_ma4.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
+    show_ema20 = c_ma1.checkbox(
+        "20 EMA",
+        key=k_e20,
+        on_change=_on_chart_pref_change,
+        args=(k_e20, "ema20", active_client),
+    )
+    show_dema200 = c_ma2.checkbox(
+        "200 DEMA",
+        key=k_d200,
+        on_change=_on_chart_pref_change,
+        args=(k_d200, "dema200", active_client),
+    )
+    show_dema20 = c_ma3.checkbox(
+        "20 DEMA",
+        key=k_d20,
+        on_change=_on_chart_pref_change,
+        args=(k_d20, "dema20", active_client),
+    )
+    show_dma50 = c_ma4.checkbox(
+        "50 DMA",
+        key=k_d50,
+        on_change=_on_chart_pref_change,
+        args=(k_d50, "dma50", active_client),
+    )
 
     bse_map = active_client.get_bse_scrip_id_map() if hasattr(active_client, "get_bse_scrip_id_map") else {}
     disp_sym = resolve_display_symbol(bundle.symbol, bse_id_map=bse_map)
