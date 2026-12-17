@@ -226,35 +226,77 @@ def _apply_table_filter_bar(
     search_placeholder: str = "Company, symbol, or industry...",
     extra_action: tuple[str, str, str] | None = None,
 ) -> tuple[pd.DataFrame, bool]:
-    """Render Search + Sort + Filter button bar with Apply/Reset controls, returning (filtered_df, action_clicked)."""
+    """Render Search + Sort + live Popover Filters (Apply/Reset), returning (filtered_df, action_clicked)."""
     f_state_key = f"{key_prefix}_filters_state"
+    max_mcap_cap = 10000.0
     default_filters: dict[str, Any] = {
         "industry": [],
         "board": [],
         "min_mcap": 0.0,
-        "max_mcap": 50000.0,
+        "max_mcap": max_mcap_cap,
         "min_pe": 0.0,
         "max_pe": 500.0,
         "min_roce": -100.0,
         "min_sales_yoy": -100.0,
         "min_pat_yoy": -100.0,
     }
+    w_keys = {
+        "industry": f"{key_prefix}_w_ind",
+        "board": f"{key_prefix}_w_brd",
+        "min_mcap": f"{key_prefix}_w_min_mcap",
+        "max_mcap": f"{key_prefix}_w_max_mcap",
+        "min_roce": f"{key_prefix}_w_min_roce",
+        "min_pe": f"{key_prefix}_w_min_pe",
+        "max_pe": f"{key_prefix}_w_max_pe",
+        "min_sales_yoy": f"{key_prefix}_w_min_sales",
+        "min_pat_yoy": f"{key_prefix}_w_min_pat",
+    }
     if f_state_key not in st.session_state:
         st.session_state[f_state_key] = dict(default_filters)
-    cur_f = st.session_state[f_state_key]
+
+    avail_industries = sorted(x for x in df["Industry"].dropna().unique().tolist() if str(x).strip() and str(x).strip() != "-") if "Industry" in df.columns else []
+    avail_boards = sorted(x for x in df["Board"].dropna().unique().tolist() if str(x).strip()) if "Board" in df.columns else []
+
+    # Seed widget keys cleanly from saved defaults (and prune stale multiselect options)
+    cur_saved = st.session_state[f_state_key]
+    for field, wk in w_keys.items():
+        if wk not in st.session_state:
+            st.session_state[wk] = cur_saved.get(field, default_filters[field])
+    if isinstance(st.session_state[w_keys["industry"]], list):
+        st.session_state[w_keys["industry"]] = [x for x in st.session_state[w_keys["industry"]] if x in avail_industries]
+    if isinstance(st.session_state[w_keys["board"]], list):
+        st.session_state[w_keys["board"]] = [x for x in st.session_state[w_keys["board"]] if x in avail_boards]
+    # Clamp max_mcap if previously initialized at legacy 50000 ceiling
+    if float(st.session_state[w_keys["max_mcap"]]) > max_mcap_cap:
+        st.session_state[w_keys["max_mcap"]] = max_mcap_cap
+
+    def _sync_live_filters() -> None:
+        st.session_state[f_state_key] = {
+            field: st.session_state.get(wk, default_filters[field]) for field, wk in w_keys.items()
+        }
+        st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
+
+    def _reset_all_filters() -> None:
+        st.session_state[f_state_key] = dict(default_filters)
+        for field, wk in w_keys.items():
+            st.session_state[wk] = list(default_filters[field]) if isinstance(default_filters[field], list) else default_filters[field]
+        st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
+
+    cur_f = {field: st.session_state.get(wk, default_filters[field]) for field, wk in w_keys.items()}
+    st.session_state[f_state_key] = cur_f
 
     active_cnt = 0
     if cur_f["industry"]:
         active_cnt += 1
     if cur_f["board"]:
         active_cnt += 1
-    if cur_f["min_mcap"] > 0.0 or cur_f["max_mcap"] < 50000.0:
+    if float(cur_f["min_mcap"]) > 0.0 or float(cur_f["max_mcap"]) < max_mcap_cap:
         active_cnt += 1
-    if cur_f["min_pe"] > 0.0 or cur_f["max_pe"] < 500.0:
+    if float(cur_f["min_pe"]) > 0.0 or float(cur_f["max_pe"]) < 500.0:
         active_cnt += 1
-    if cur_f["min_roce"] > -100.0:
+    if float(cur_f["min_roce"]) > -100.0:
         active_cnt += 1
-    if cur_f["min_sales_yoy"] > -100.0 or cur_f["min_pat_yoy"] > -100.0:
+    if float(cur_f["min_sales_yoy"]) > -100.0 or float(cur_f["min_pat_yoy"]) > -100.0:
         active_cnt += 1
 
     avail_sorts = [c for c in sort_options if c in df.columns] or [sort_options[0]]
@@ -279,45 +321,29 @@ def _apply_table_filter_bar(
     st.session_state[prev_sort_key] = sort_col
 
     filter_lbl = f"Filters ({active_cnt})" if active_cnt else "Filters"
-    avail_industries = sorted(x for x in df["Industry"].dropna().unique().tolist() if str(x).strip() and str(x).strip() != "-") if "Industry" in df.columns else []
-    avail_boards = sorted(x for x in df["Board"].dropna().unique().tolist() if str(x).strip()) if "Board" in df.columns else []
-
     with cols[2].popover(filter_lbl, width="stretch"):
-        with st.form(f"{key_prefix}_filter_form", border=False):
-            p1, p2 = st.columns(2)
-            sel_ind = p1.multiselect("Industry", avail_industries, default=[x for x in cur_f["industry"] if x in avail_industries]) if avail_industries else []
-            sel_board = p2.multiselect("Board", avail_boards, default=[x for x in cur_f["board"] if x in avail_boards]) if avail_boards else []
-            n1, n2, n3 = st.columns(3)
-            min_mcap = n1.number_input("Min MCap (Cr)", 0.0, 50000.0, float(cur_f["min_mcap"]), 25.0)
-            max_mcap = n2.number_input("Max MCap (Cr)", 0.0, 50000.0, float(cur_f["max_mcap"]), 100.0)
-            min_roce = n3.number_input("Min ROCE %", -100.0, 100.0, float(cur_f["min_roce"]), 5.0)
-            n4, n5, n6, n7 = st.columns(4)
-            min_pe = n4.number_input("Min P/E", 0.0, 500.0, float(cur_f["min_pe"]), 5.0)
-            max_pe = n5.number_input("Max P/E", 0.0, 500.0, float(cur_f["max_pe"]), 10.0)
-            min_sales = n6.number_input("Min Sales YoY %", -100.0, 500.0, float(cur_f["min_sales_yoy"]), 5.0)
-            min_pat = n7.number_input("Min PAT YoY %", -100.0, 500.0, float(cur_f["min_pat_yoy"]), 5.0)
+        p1, p2 = st.columns(2)
+        if avail_industries:
+            p1.multiselect("Industry", avail_industries, key=w_keys["industry"], on_change=_sync_live_filters)
+        if avail_boards:
+            p2.multiselect("Board", avail_boards, key=w_keys["board"], on_change=_sync_live_filters)
+        n1, n2, n3 = st.columns(3)
+        n1.number_input("Min MCap (Cr)", min_value=0.0, max_value=max_mcap_cap, step=25.0, key=w_keys["min_mcap"], on_change=_sync_live_filters)
+        n2.number_input("Max MCap (Cr)", min_value=0.0, max_value=max_mcap_cap, step=50.0, key=w_keys["max_mcap"], on_change=_sync_live_filters)
+        n3.number_input("Min ROCE %", min_value=-100.0, max_value=100.0, step=5.0, key=w_keys["min_roce"], on_change=_sync_live_filters)
+        n4, n5, n6, n7 = st.columns(4)
+        n4.number_input("Min P/E", min_value=0.0, max_value=500.0, step=5.0, key=w_keys["min_pe"], on_change=_sync_live_filters)
+        n5.number_input("Max P/E", min_value=0.0, max_value=500.0, step=10.0, key=w_keys["max_pe"], on_change=_sync_live_filters)
+        n6.number_input("Min Sales YoY %", min_value=-100.0, max_value=500.0, step=5.0, key=w_keys["min_sales_yoy"], on_change=_sync_live_filters)
+        n7.number_input("Min PAT YoY %", min_value=-100.0, max_value=500.0, step=5.0, key=w_keys["min_pat_yoy"], on_change=_sync_live_filters)
 
-            b1, b2 = st.columns(2)
-            apply_clicked = b1.form_submit_button("Apply Filters", type="primary", width="stretch")
-            reset_clicked = b2.form_submit_button("Reset", width="stretch")
-            if apply_clicked:
-                st.session_state[f_state_key] = {
-                    "industry": sel_ind,
-                    "board": sel_board,
-                    "min_mcap": min_mcap,
-                    "max_mcap": max_mcap,
-                    "min_pe": min_pe,
-                    "max_pe": max_pe,
-                    "min_roce": min_roce,
-                    "min_sales_yoy": min_sales,
-                    "min_pat_yoy": min_pat,
-                }
-                st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
-                st.rerun()
-            if reset_clicked:
-                st.session_state[f_state_key] = dict(default_filters)
-                st.session_state[f"{key_prefix}_fixed_tbl_page"] = 1
-                st.rerun()
+        b1, b2 = st.columns(2)
+        b1.button("Apply Filters", type="primary", width="stretch", key=f"{key_prefix}_btn_apply", on_click=_sync_live_filters)
+        b2.button("Reset", width="stretch", key=f"{key_prefix}_btn_reset", on_click=_reset_all_filters)
+
+    # Re-read live values after widget rendering so filter takes effect in the exact same run
+    cur_f = {field: st.session_state.get(wk, default_filters[field]) for field, wk in w_keys.items()}
+    st.session_state[f_state_key] = cur_f
 
     action_clicked = False
     if extra_action:
@@ -334,36 +360,55 @@ def _apply_table_filter_bar(
             mask_q |= view["Industry"].str.lower().str.contains(ql, na=False)
         view = view[mask_q]
 
-    cur_f = st.session_state[f_state_key]
     if cur_f["industry"] and "Industry" in view.columns:
         view = view[view["Industry"].isin(cur_f["industry"])]
     if cur_f["board"] and "Board" in view.columns:
         view = view[view["Board"].isin(cur_f["board"])]
     if "MCap (₹ Cr)" in view.columns:
-        if cur_f["min_mcap"] > 0.0:
-            view = view[view["MCap (₹ Cr)"].fillna(-1.0) >= cur_f["min_mcap"]]
-        if cur_f["max_mcap"] < 50000.0:
-            view = view[view["MCap (₹ Cr)"].fillna(999999.0) <= cur_f["max_mcap"]]
+        mcap_num = pd.to_numeric(view["MCap (₹ Cr)"], errors="coerce")
+        min_mc = float(cur_f["min_mcap"])
+        max_mc = float(cur_f["max_mcap"])
+        if min_mc > 0.0:
+            view = view[mcap_num.fillna(-1.0) >= min_mc]
+            mcap_num = pd.to_numeric(view["MCap (₹ Cr)"], errors="coerce")
+        if max_mc < max_mcap_cap:
+            view = view[mcap_num.fillna(999999.0) <= max_mc]
     if "P/E" in view.columns:
-        if cur_f["min_pe"] > 0.0:
-            view = view[view["P/E"].fillna(-1.0) >= cur_f["min_pe"]]
-        if cur_f["max_pe"] < 500.0:
-            view = view[view["P/E"].fillna(999999.0) <= cur_f["max_pe"]]
-    if "ROCE %" in view.columns and cur_f["min_roce"] > -100.0:
-        view = view[view["ROCE %"].fillna(-999.0) >= cur_f["min_roce"]]
+        pe_num = pd.to_numeric(view["P/E"], errors="coerce")
+        if float(cur_f["min_pe"]) > 0.0:
+            view = view[pe_num.fillna(-1.0) >= float(cur_f["min_pe"])]
+            pe_num = pd.to_numeric(view["P/E"], errors="coerce")
+        if float(cur_f["max_pe"]) < 500.0:
+            view = view[pe_num.fillna(999999.0) <= float(cur_f["max_pe"])]
+    if "ROCE %" in view.columns and float(cur_f["min_roce"]) > -100.0:
+        view = view[pd.to_numeric(view["ROCE %"], errors="coerce").fillna(-999.0) >= float(cur_f["min_roce"])]
 
     sales_col = next((c for c in ("Qtr Sales Var %", "Qtr Sales YoY %", "Sales Gr %") if c in view.columns), None)
-    if sales_col and cur_f["min_sales_yoy"] > -100.0:
-        view = view[view[sales_col].fillna(-999.0) >= cur_f["min_sales_yoy"]]
+    if sales_col and float(cur_f["min_sales_yoy"]) > -100.0:
+        view = view[pd.to_numeric(view[sales_col], errors="coerce").fillna(-999.0) >= float(cur_f["min_sales_yoy"])]
     pat_col = next((c for c in ("Qtr Profit Var %", "Qtr PAT YoY %", "PAT Gr %") if c in view.columns), None)
-    if pat_col and cur_f["min_pat_yoy"] > -100.0:
-        view = view[view[pat_col].fillna(-999.0) >= cur_f["min_pat_yoy"]]
+    if pat_col and float(cur_f["min_pat_yoy"]) > -100.0:
+        view = view[pd.to_numeric(view[pat_col], errors="coerce").fillna(-999.0) >= float(cur_f["min_pat_yoy"])]
 
     if sort_col in view.columns:
         asc = sort_col == "P/E"
         view = view.sort_values(sort_col, ascending=asc, na_position="last").reset_index(drop=True)
     else:
         view = view.reset_index(drop=True)
+
+    active_cnt = 0
+    if cur_f["industry"]:
+        active_cnt += 1
+    if cur_f["board"]:
+        active_cnt += 1
+    if float(cur_f["min_mcap"]) > 0.0 or float(cur_f["max_mcap"]) < max_mcap_cap:
+        active_cnt += 1
+    if float(cur_f["min_pe"]) > 0.0 or float(cur_f["max_pe"]) < 500.0:
+        active_cnt += 1
+    if float(cur_f["min_roce"]) > -100.0:
+        active_cnt += 1
+    if float(cur_f["min_sales_yoy"]) > -100.0 or float(cur_f["min_pat_yoy"]) > -100.0:
+        active_cnt += 1
 
     if active_cnt or search_q.strip():
         st.caption(f"Showing **{len(view)}** of **{len(df)}** companies matching filters.")
