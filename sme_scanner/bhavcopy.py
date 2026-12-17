@@ -194,29 +194,58 @@ def merge_screener_with_bhavcopy(
     screener_items: list[UniverseStock],
     bhav: dict[str, Any],
     board_filter: str = "Both (NSE Emerge + BSE SME)",
+    prev_universe: list[UniverseStock] | None = None,
 ) -> list[UniverseStock]:
-    """Merge Screener pre-audit ratios with official Bhavcopy SMEs (removes migrated Mainboard stocks & adds new SMEs)."""
+    """Merge Screener pre-audit ratios, previous SMEs, and latest Bhavcopy (adds new IPOs, drops only Mainboard)."""
     nse_main = bhav.get("nse_mainboard_syms", set())
     bse_main = bhav.get("bse_mainboard_codes", set())
+    bse_map = bhav.get("bse_scrip_map", {}) or {}
     bhav_by_sym: dict[str, dict[str, Any]] = {}
     for rec in bhav.get("nse_sme", []) + bhav.get("bse_sme", []):
         bhav_by_sym[rec["symbol"]] = rec
 
+    want_nse = board_filter in {"NSE SME Emerge", "Both (NSE Emerge + BSE SME)"}
+    want_bse = board_filter in {"BSE SME", "Both (NSE Emerge + BSE SME)"}
+
+    def _is_migrated(sym: str, board: str) -> bool:
+        if sym in bhav_by_sym:
+            return False
+        if board == "NSE-SME" and sym in nse_main:
+            return True
+        if board == "BSE-SME" and sym in bse_main:
+            return True
+        return False
+
     merged: dict[str, UniverseStock] = {}
     for item in screener_items:
         sym = str(item.symbol).strip().upper()
-        # Drop any stock that Bhavcopy shows migrated to Mainboard
-        if item.exchange_board == "NSE-SME" and sym in nse_main and sym not in bhav_by_sym:
-            continue
-        if item.exchange_board == "BSE-SME" and sym in bse_main and sym not in bhav_by_sym:
+        if _is_migrated(sym, item.exchange_board):
             continue
         if sym in bhav_by_sym and bhav_by_sym[sym].get("cmp") is not None:
             item.cmp = bhav_by_sym[sym]["cmp"]
         merged[sym] = item
 
+    # Preserve previously tracked SMEs that had 0 volume on the latest Bhavcopy day
+    # (unless Bhavcopy confirms they migrated to Mainboard)
+    for p_item in prev_universe or []:
+        sym = str(p_item.symbol).strip().upper()
+        if not sym or sym in merged:
+            continue
+        if p_item.exchange_board == "NSE-SME" and not want_nse:
+            continue
+        if p_item.exchange_board == "BSE-SME" and not want_bse:
+            continue
+        if _is_migrated(sym, p_item.exchange_board):
+            continue
+        if p_item.exchange_board == "BSE-SME" and sym.isdigit():
+            mapped_tckr = str(bse_map.get(sym) or "").strip().upper()
+            if mapped_tckr and mapped_tckr in merged:
+                continue
+        if sym in bhav_by_sym and bhav_by_sym[sym].get("cmp") is not None:
+            p_item.cmp = bhav_by_sym[sym]["cmp"]
+        merged[sym] = p_item
+
     # Add active Bhavcopy SMEs that Screener's saved SME tables missed (new IPOs, recent listings, etc.)
-    want_nse = board_filter in {"NSE SME Emerge", "Both (NSE Emerge + BSE SME)"}
-    want_bse = board_filter in {"BSE SME", "Both (NSE Emerge + BSE SME)"}
     for sym, rec in bhav_by_sym.items():
         if sym in merged:
             continue
@@ -224,6 +253,10 @@ def merge_screener_with_bhavcopy(
             continue
         if rec["board"] == "BSE-SME" and not want_bse:
             continue
+        if rec["board"] == "BSE-SME" and sym.isdigit():
+            mapped_tckr = str(bse_map.get(sym) or "").strip().upper()
+            if mapped_tckr and mapped_tckr in merged:
+                continue
         merged[sym] = UniverseStock(
             screener_id="",
             symbol=sym,
@@ -234,6 +267,105 @@ def merge_screener_with_bhavcopy(
         )
 
     return list(merged.values())
+
+
+class AutoBhavcopyManager:
+    """Checks in the background once per day/session for newly published NSE & BSE Bhavcopies."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.running: bool = False
+        self.status_msg: str = ""
+        self._pending_update: tuple[dict[str, str], list[UniverseStock], list[str], dict[str, Any]] | None = None
+
+    @staticmethod
+    def expected_latest_trade_date() -> str:
+        from datetime import timezone as _tz
+
+        ist = _tz(timedelta(hours=5, minutes=30))
+        now_ist = datetime.now(ist)
+        d = now_ist.date()
+        # NSE/BSE UDiFF Bhavcopy publishes ~16:40 IST on Mon-Fri
+        if d.weekday() < 5 and (now_ist.hour > 16 or (now_ist.hour == 16 and now_ist.minute >= 40)):
+            return d.strftime("%Y-%m-%d")
+        d -= timedelta(days=1)
+        while d.weekday() >= 5:
+            d -= timedelta(days=1)
+        return d.strftime("%Y-%m-%d")
+
+    def maybe_start(
+        self,
+        client: ScreenerClient,
+        current_universe: list[UniverseStock],
+        source: str = "Both (NSE Emerge + BSE SME)",
+        force: bool = False,
+    ) -> bool:
+        if source != "Both (NSE Emerge + BSE SME)" or not current_universe:
+            return False
+        target_date = self.expected_latest_trade_date()
+        meta = client.get_snapshot_metadata()
+        cur_nse = str(meta.get("nse_date") or "")
+        cur_bse = str(meta.get("bse_date") or "")
+        if not force and cur_nse >= target_date and cur_bse >= target_date:
+            return False
+
+        # Throttle checks to once every 30 minutes when today's Bhavcopy isn't out yet (e.g., holiday)
+        if not force and client.cache.get("bhavcopy_auto_checked_v1", max_age_hours=0.5) is not None:
+            return False
+
+        with self._lock:
+            if self.running:
+                return False
+            self.running = True
+            self.status_msg = f"Checking NSE/BSE Bhavcopy for {target_date}..."
+            client.cache.set("bhavcopy_auto_checked_v1", "state", {"ts": datetime.utcnow().isoformat()})
+
+        uni_copy = list(current_universe)
+        db_path = getattr(getattr(client, "cache", None), "db_path", "data/sme_cache.db")
+
+        def _worker() -> None:
+            try:
+                bg_cli = ScreenerClient(cache_path=str(db_path), min_request_interval_sec=0.35)
+                before_syms = {u.symbol for u in uni_copy}
+                new_meta, updated_uni = bg_cli.sync_bhavcopy_fast(uni_copy, source=source)
+                new_nse = str(new_meta.get("nse_date") or "")
+                new_bse = str(new_meta.get("bse_date") or "")
+                after_syms = {u.symbol for u in updated_uni}
+                new_ipos = sorted(after_syms - before_syms)
+
+                # Audit up to 15 newly listed IPOs right away if any appeared
+                new_bundles: dict[str, Any] = {}
+                if new_ipos:
+                    uni_by_sym = {u.symbol: u for u in updated_uni}
+                    for sym in new_ipos[:15]:
+                        try:
+                            new_bundles[sym] = scan_single_company(bg_cli, uni_by_sym[sym], chart_days=365, force_refresh=False)
+                        except Exception:
+                            continue
+
+                if new_nse > cur_nse or new_bse > cur_bse or new_ipos:
+                    with self._lock:
+                        self._pending_update = (new_meta, updated_uni, new_ipos, new_bundles)
+                        extra = f" · +{len(new_ipos)} new" if new_ipos else ""
+                        self.status_msg = f"Auto-synced NSE {new_nse or '—'} · BSE {new_bse or '—'}{extra}"
+                else:
+                    with self._lock:
+                        self.status_msg = ""
+            except Exception:
+                with self._lock:
+                    self.status_msg = ""
+            finally:
+                with self._lock:
+                    self.running = False
+
+        threading.Thread(target=_worker, daemon=True, name="auto_bhavcopy_sync").start()
+        return True
+
+    def consume_update(self) -> tuple[dict[str, str], list[UniverseStock], list[str], dict[str, Any]] | None:
+        with self._lock:
+            upd = self._pending_update
+            self._pending_update = None
+            return upd
 
 
 def sync_audited_snapshot(
@@ -342,6 +474,17 @@ def run_daily_bhavcopy_sync(
     if existing_map:
         map_file.write_text(json.dumps(existing_map, indent=2, sort_keys=True), encoding="utf-8")
 
+    # Preserve existing tracked SMEs so zero-volume BSE/NSE SMEs on a quiet day aren't dropped
+    prev_universe: list[UniverseStock] = []
+    if snap_file.exists():
+        try:
+            old_snap = json.loads(snap_file.read_text(encoding="utf-8"))
+            for row in old_snap.get("universe") or []:
+                if isinstance(row, dict) and row.get("symbol"):
+                    prev_universe.append(UniverseStock(**row))
+        except Exception:
+            prev_universe = []
+
     # Fetch fresh Screener tables + market industries
     client = ScreenerClient(cache_path=cache_path, min_request_interval_sec=0.35)
     if progress_cb:
@@ -349,7 +492,12 @@ def run_daily_bhavcopy_sync(
     screener_items = client.fetch_universe(
         "Both (NSE Emerge + BSE SME)", force_refresh=True, apply_bhavcopy=False
     )
-    merged_items = merge_screener_with_bhavcopy(screener_items, bhav, board_filter="Both (NSE Emerge + BSE SME)")
+    merged_items = merge_screener_with_bhavcopy(
+        screener_items,
+        bhav,
+        board_filter="Both (NSE Emerge + BSE SME)",
+        prev_universe=prev_universe,
+    )
 
     mkt_inds = client.fetch_market_industries(force_refresh=True)
     sym_inds = client.get_cached_symbol_industry_map()

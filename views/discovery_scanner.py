@@ -11,6 +11,7 @@ import plotly.express as px
 import streamlit as st
 
 from sme_scanner.background_audit import BackgroundAuditManager
+from sme_scanner.bhavcopy import AutoBhavcopyManager
 from sme_scanner.models import (
     STRATEGY_PRESETS,
     CompanyFullData,
@@ -39,6 +40,11 @@ def _get_client(_ver: int = 6) -> ScreenerClient:
 @st.cache_resource
 def _get_audit_manager() -> BackgroundAuditManager:
     return BackgroundAuditManager(cache_path="data/sme_cache.db")
+
+
+@st.cache_resource
+def _get_auto_bhavcopy_manager() -> AutoBhavcopyManager:
+    return AutoBhavcopyManager()
 
 
 def _init_state() -> None:
@@ -83,10 +89,14 @@ def _load_active_universe(client: ScreenerClient) -> tuple[str, str, list[Univer
     # Invalidate older cached list automatically whenever a newer Bhavcopy snapshot arrives
     meta = client.get_snapshot_metadata() if hasattr(client, "get_snapshot_metadata") else {}
     snap_gen = str(meta.get("generated_at") or "")
+    meta_nse = str(meta.get("nse_date") or "")
     saved_gen = str(saved.get("generated_at") or "")
-    if snap_gen and saved_gen != snap_gen:
+    saved_nse = str(saved.get("bhavcopy_nse_date") or "")
+    if meta_nse and saved_nse and saved_nse < meta_nse:
         return None
-    if meta.get("nse_date") and not saved.get("bhavcopy_nse_date"):
+    if meta_nse and not saved_nse:
+        return None
+    if snap_gen and saved_gen and saved_gen != snap_gen and (not saved_nse or saved_nse <= meta_nse):
         return None
     items = [UniverseStock(**row) for row in saved["items"]]
     return saved.get("source", "Both (NSE Emerge + BSE SME)"), saved.get("label", ""), items
@@ -611,7 +621,8 @@ def render() -> None:
     _init_state()
     client = _get_client()
     if (
-        not hasattr(client, "get_cached_symbol_industry_map")
+        type(client) is not ScreenerClient
+        or not hasattr(client, "get_cached_symbol_industry_map")
         or not hasattr(client, "get_bse_scrip_id_map")
         or not hasattr(client, "fetch_shareholder_breakdown")
     ):
@@ -619,9 +630,13 @@ def render() -> None:
         client = _get_client()
     watchlist_store = WatchlistStore(path="data/watchlist.json")
     audit_mgr = _get_audit_manager()
-    if not hasattr(audit_mgr, "start_batch"):
+    if type(audit_mgr) is not BackgroundAuditManager or not hasattr(audit_mgr, "start_batch"):
         _get_audit_manager.clear()
         audit_mgr = _get_audit_manager()
+    auto_bhav = _get_auto_bhavcopy_manager()
+    if type(auto_bhav) is not AutoBhavcopyManager:
+        _get_auto_bhavcopy_manager.clear()
+        auto_bhav = _get_auto_bhavcopy_manager()
     bg_state, bg_bundles = audit_mgr.snapshot()
     if bg_bundles:
         new_syms = [s for s in bg_bundles if s not in st.session_state["scanned_bundles"]]
@@ -663,6 +678,24 @@ def render() -> None:
             except Exception as exc:
                 st.warning(f"Could not auto-load SME universe: {exc}")
 
+    # Background auto-sync: check once per day/session for today's Bhavcopy & newly listed IPOs
+    if st.session_state["universe"]:
+        bhav_upd = auto_bhav.consume_update()
+        if bhav_upd:
+            b_meta, b_uni, b_new_ipos, b_new_bundles = bhav_upd
+            if b_new_bundles:
+                st.session_state["scanned_bundles"].update(b_new_bundles)
+                _mark_audited_symbols(client, list(b_new_bundles.keys()))
+            cur_src = st.session_state.get("universe_source", "Both (NSE Emerge + BSE SME)")
+            _save_active_universe(client, cur_src, f"{cur_src} ({len(b_uni)})", b_uni)
+            extra = f" · +{len(b_new_ipos)} new SMEs" if b_new_ipos else ""
+            st.toast(f"Auto-synced Bhavcopy: NSE {b_meta.get('nse_date') or '—'} · BSE {b_meta.get('bse_date') or '—'}{extra}")
+        auto_bhav.maybe_start(
+            client,
+            st.session_state["universe"],
+            source=st.session_state.get("universe_source", "Both (NSE Emerge + BSE SME)"),
+        )
+
     # Clean Sidebar (Excel/CSV upload lives in Watchlist tab; sidebar Data Source is only for market universe)
     with st.sidebar:
         st.markdown("### Universe & Scan")
@@ -682,6 +715,12 @@ def render() -> None:
             st.caption(
                 f"Pre-Audited Seed: **{audit_meta['count']} SMEs** ({audit_meta.get('generated_at') or 'cached'})"
             )
+        if auto_bhav.running and auto_bhav.status_msg:
+            st.caption(f"⏳ {auto_bhav.status_msg}")
+        elif auto_bhav.status_msg:
+            st.caption(f"✅ {auto_bhav.status_msg}")
+        else:
+            st.caption("Daily auto-sync: checks NSE/BSE after 4:40 PM IST")
         custom_url = ""
         if source == "Custom Screener.in URL":
             custom_url = st.text_input("Screener.in URL", placeholder="https://www.screener.in/screens/...")

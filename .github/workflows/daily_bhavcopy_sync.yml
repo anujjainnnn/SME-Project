@@ -2,9 +2,10 @@ name: Daily NSE + BSE Bhavcopy Sync
 
 on:
   schedule:
-    # Mon-Fri at 11:20 UTC (4:50 PM IST) + backup window at 13:45 UTC (7:15 PM IST)
+    # Mon-Fri at 11:20 UTC (4:50 PM IST), backup 13:45 UTC (7:15 PM IST), + morning catchup 02:30 UTC (8:00 AM IST Tue-Sat)
     - cron: "20 11 * * 1-5"
     - cron: "45 13 * * 1-5"
+    - cron: "30 2 * * 2-6"
   workflow_dispatch:
   push:
     branches: [main]

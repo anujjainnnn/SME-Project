@@ -396,7 +396,10 @@ class ScreenerClient:
                 bse_dt, df_b = fetch_latest_bse_bhavcopy()
                 if df_n is not None or df_b is not None:
                     bhav = extract_bhavcopy_sme_universe(df_n, df_b)
-                    results = merge_screener_with_bhavcopy(results, bhav, board_filter=source)
+                    prev_uni = [UniverseStock(**r) for r in (snap.get("universe") or [])] if snap else None
+                    results = merge_screener_with_bhavcopy(
+                        results, bhav, board_filter=source, prev_universe=prev_uni
+                    )
                     self.cache.set(
                         "bhavcopy_meta",
                         "state",
@@ -414,18 +417,24 @@ class ScreenerClient:
 
     def get_snapshot_metadata(self) -> dict[str, str]:
         """Return latest synced Bhavcopy trade dates & snapshot timestamp."""
+        snap = _load_bundled_snapshot()
+        snap_nse = str(snap.get("bhavcopy_nse_date") or "")
+        snap_bse = str(snap.get("bhavcopy_bse_date") or "")
+        snap_gen = str(snap.get("generated_at") or "")
         live_meta = self.cache.get("bhavcopy_meta", max_age_hours=24.0 * 7.0)
         if isinstance(live_meta, dict) and (live_meta.get("nse_date") or live_meta.get("bse_date")):
-            return {
-                "nse_date": str(live_meta.get("nse_date") or ""),
-                "bse_date": str(live_meta.get("bse_date") or ""),
-                "generated_at": "",
-            }
-        snap = _load_bundled_snapshot()
+            live_nse = str(live_meta.get("nse_date") or "")
+            live_bse = str(live_meta.get("bse_date") or "")
+            if max(live_nse, live_bse) >= max(snap_nse, snap_bse):
+                return {
+                    "nse_date": live_nse or snap_nse,
+                    "bse_date": live_bse or snap_bse,
+                    "generated_at": snap_gen,
+                }
         return {
-            "nse_date": str(snap.get("bhavcopy_nse_date") or ""),
-            "bse_date": str(snap.get("bhavcopy_bse_date") or ""),
-            "generated_at": str(snap.get("generated_at") or ""),
+            "nse_date": snap_nse,
+            "bse_date": snap_bse,
+            "generated_at": snap_gen,
         }
 
     def sync_bhavcopy_fast(
@@ -451,7 +460,12 @@ class ScreenerClient:
             cur_map.update(bse_updates)
             self.cache.set("bse_scrip_id_map_v2", "bse_map", cur_map)
 
-        merged = merge_screener_with_bhavcopy(current_universe, bhav, board_filter=source)
+        merged = merge_screener_with_bhavcopy(
+            current_universe,
+            bhav,
+            board_filter=source,
+            prev_universe=current_universe,
+        )
         meta = {"nse_date": nse_dt or "", "bse_date": bse_dt or ""}
         self.cache.set("bhavcopy_meta", "state", meta)
         return meta, merged
