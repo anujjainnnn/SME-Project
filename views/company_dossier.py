@@ -260,11 +260,43 @@ def _resample_price_and_ohlc(
     return res_records, res_ohlc
 
 
+def _to_heikin_ashi(ohlc_records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Transform sorted OHLC records into standard Heikin Ashi candles."""
+    ha_rows: list[dict[str, Any]] = []
+    prev_ha_open: float | None = None
+    prev_ha_close: float | None = None
+    for rec in ohlc_records or []:
+        try:
+            o = float(rec["open"])
+            h = float(rec["high"])
+            l = float(rec["low"])
+            c = float(rec["close"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ha_close = (o + h + l + c) / 4.0
+        ha_open = (o + c) / 2.0 if prev_ha_open is None else (prev_ha_open + prev_ha_close) / 2.0
+        ha_high = max(h, ha_open, ha_close)
+        ha_low = min(l, ha_open, ha_close)
+        prev_ha_open, prev_ha_close = ha_open, ha_close
+        ha_rows.append(
+            {
+                "date": rec["date"],
+                "open": round(ha_open, 2),
+                "high": round(ha_high, 2),
+                "low": round(ha_low, 2),
+                "close": round(ha_close, 2),
+                "volume": int(rec.get("volume") or 0),
+            }
+        )
+    return ha_rows
+
+
 def _render_tradingview_lightweight_chart(
     df: pd.DataFrame,
     bundle: CompanyFullData,
     ohlc_records: list[dict[str, Any]] | None = None,
     interval: str = "Daily",
+    chart_label: str = "Candlestick",
     show_ema20: bool = True,
     show_dema20: bool = False,
     show_dema200: bool = True,
@@ -349,9 +381,10 @@ def _render_tradingview_lightweight_chart(
         else:
             rsi_data.append({"time": d_str})
 
+    title_suffix = f"{interval} · Heikin Ashi" if chart_label == "Heikin Ashi" else interval
     chart_payload = _json.dumps(
         {
-            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval}",
+            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {title_suffix}",
             "interval": interval,
             "candleMode": candle_mode,
             "candles": candle_data,
@@ -756,10 +789,10 @@ def render_price_chart(
     except Exception:
         ohlc_records = []
 
-    c_top1, c_top2, _ = st.columns([1.6, 2.2, 2.2])
+    c_top1, c_top2, _ = st.columns([2.4, 2.0, 1.2])
     chart_engine = c_top1.radio(
         "Chart Style",
-        ["Candlestick", "Classic Line"],
+        ["Candlestick", "Heikin Ashi", "Classic Line"],
         horizontal=True,
         key=f"{key_prefix}_chart_engine_{bundle.symbol}",
         label_visibility="collapsed",
@@ -786,14 +819,16 @@ def render_price_chart(
     show_dema20 = c_ma3.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
     show_dma50 = c_ma4.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
 
-    if chart_engine == "Candlestick":
+    if chart_engine in {"Candlestick", "Heikin Ashi"}:
         if not tf_ohlc:
             st.caption("Daily OHLC unavailable from exchanges for this ticker; showing close series with Volume & RSI.")
+        render_ohlc = _to_heikin_ashi(tf_ohlc) if chart_engine == "Heikin Ashi" else tf_ohlc
         _render_tradingview_lightweight_chart(
             df=df,
             bundle=bundle,
-            ohlc_records=tf_ohlc,
+            ohlc_records=render_ohlc,
             interval=interval,
+            chart_label=chart_engine,
             show_ema20=show_ema20,
             show_dema20=show_dema20,
             show_dema200=show_dema200,
