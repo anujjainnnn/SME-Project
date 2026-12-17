@@ -307,7 +307,7 @@ def _render_tradingview_lightweight_chart(
     candle_mode = bool(ohlc_by_date)
 
     # Filter df to dates that have OHLC candles when candle_mode is active so candles render cleanly
-    plot_df = df.copy()
+    plot_df = df[df["price"] > 0].copy()
     if candle_mode:
         plot_df["_dstr"] = plot_df["date"].dt.strftime("%Y-%m-%d")
         candle_dates = set(ohlc_by_date.keys())
@@ -381,7 +381,7 @@ def _render_tradingview_lightweight_chart(
         else:
             rsi_data.append({"time": d_str})
 
-    title_suffix = f"{interval} · Heikin Ashi" if chart_label == "Heikin Ashi" else interval
+    title_suffix = f"{interval} · Heikin Ashi · Log" if chart_label == "Heikin Ashi" else f"{interval} · Log"
     chart_payload = _json.dumps(
         {
             "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {title_suffix}",
@@ -602,12 +602,16 @@ def _render_tradingview_lightweight_chart(
             return;
           }}
 
-          const baseOpts = (w, h, showTime) => ({{
+          const baseOpts = (w, h, showTime, isLog) => ({{
             width: w,
             height: h,
             layout: {{ background: {{ color: '#FFFFFF' }}, textColor: '#334155', fontSize: 11 }},
             grid: {{ vertLines: {{ color: '#F4F4F5' }}, horzLines: {{ color: '#F4F4F5' }} }},
-            rightPriceScale: {{ borderColor: '#E2DFD7', minimumWidth: 68 }},
+            rightPriceScale: {{
+              borderColor: '#E2DFD7',
+              minimumWidth: 68,
+              mode: isLog ? LightweightCharts.PriceScaleMode.Logarithmic : LightweightCharts.PriceScaleMode.Normal,
+            }},
             timeScale: {{ borderColor: '#E2DFD7', visible: showTime, timeVisible: false }},
             crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
             handleScroll: {{ mouseWheel: false, pressedMouseMove: true }},
@@ -615,9 +619,9 @@ def _render_tradingview_lightweight_chart(
           }});
 
           const w = elP.clientWidth || 760;
-          priceChart = LightweightCharts.createChart(elP, baseOpts(w, 340, false));
-          volChart = LightweightCharts.createChart(elV, baseOpts(w, 105, false));
-          rsiChart = LightweightCharts.createChart(elR, baseOpts(w, 125, true));
+          priceChart = LightweightCharts.createChart(elP, baseOpts(w, 340, false, true));
+          volChart = LightweightCharts.createChart(elV, baseOpts(w, 105, false, false));
+          rsiChart = LightweightCharts.createChart(elR, baseOpts(w, 125, true, false));
 
           if (P.candleMode && P.candles.length) {{
             priceSeries = priceChart.addCandlestickSeries({{
@@ -857,12 +861,12 @@ def render_price_chart(
                 go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
             )
         fig_p.update_layout(
-            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval} — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
+            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval} · Log — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
             height=360,
             margin=dict(l=16, r=16, t=62, b=18),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
             hovermode="x unified",
-            yaxis_title="Price (₹)",
+            yaxis=dict(title="Price (₹ · Log)", type="log"),
         )
         show_clean_chart(fig_p, key=f"{key_prefix}_price_chart_{bundle.symbol}")
 
