@@ -163,7 +163,7 @@ def render() -> None:
                 "Active Company (Stages 2–6)",
                 loaded_syms,
                 index=cur_idx,
-                format_func=lambda s: f"{st.session_state['rp_bundles'][s].name} ({resolve_display_symbol(s)})",
+                format_func=lambda s: f"{st.session_state['rp_bundles'][s].name} ({resolve_display_symbol(s, bse_id_map=client.get_bse_scrip_id_map())})",
             )
 
     # Clean Horizontal Stage Selector (replaces cluttered 6-box card wall)
@@ -213,7 +213,7 @@ def render() -> None:
         t = bundle.technical
         with st.container(border=True):
             c_info = st.columns([2.4, 1, 1, 1, 1, 1])
-            c_info[0].markdown(f"**{bundle.name}** (`{resolve_display_symbol(bundle.symbol)}`) · {f.sector or '—'} / {f.industry or '—'}")
+            c_info[0].markdown(f"**{bundle.name}** (`{resolve_display_symbol(bundle.symbol, bse_id_map=client.get_bse_scrip_id_map())}`) · {f.sector or '—'} / {f.industry or '—'}")
             c_info[1].metric("CMP", f"₹{t.cmp or f.cmp or '—'}")
             c_info[2].metric("MCap", f"₹{f.market_cap_cr or '—'} Cr")
             c_info[3].metric("ROCE", f"{f.roce_pct or '—'}%")
@@ -545,7 +545,7 @@ def render() -> None:
         if not peers_df.empty:
             st.info(build_peer_storyline(bundle, peers_df))
             peers_df["Is Target"] = peers_df["Symbol"].eq(bundle.symbol)
-            peers_df["Ticker"] = peers_df["Symbol"].map(resolve_display_symbol)
+            peers_df["Ticker"] = peers_df["Symbol"].map(lambda s: resolve_display_symbol(s, bse_id_map=client.get_bse_scrip_id_map()))
             peer_cols = [
                 {"key": "Ticker", "label": "Symbol", "weight": 0.9, "fmt": "str", "align": "left"},
                 {"key": "Company", "label": "Peer Company", "weight": 2.2, "fmt": "str", "align": "left"},
@@ -663,7 +663,7 @@ def render() -> None:
             st.markdown(memo_story)
 
         memo_md = (
-            f"# {bundle.name} ({resolve_display_symbol(bundle.symbol)}) — Six-Stage Note ({verdict_str})\n"
+            f"# {bundle.name} ({resolve_display_symbol(bundle.symbol, bse_id_map=client.get_bse_scrip_id_map())}) — Six-Stage Note ({verdict_str})\n"
             f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {BASE_URL}{bundle.url_path}\n\n"
             f"{memo_story}\n\n"
             f"---\n"

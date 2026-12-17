@@ -279,8 +279,9 @@ def render() -> None:
         universe: list[UniverseStock] = st.session_state["rs_universe"]
         deep_map = {sym: val[0] for sym, val in st.session_state["rs_bundles"].items()}
         tracker_df = build_living_tracker_df(universe, deep_map, tracker_store.load_all())
+        bse_id_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
         if not tracker_df.empty:
-            tracker_df["Ticker"] = tracker_df["Symbol"].map(resolve_display_symbol)
+            tracker_df["Ticker"] = tracker_df["Symbol"].map(lambda s: resolve_display_symbol(s, bse_id_map=bse_id_map))
 
         k1, k2, k3, k4 = st.columns(4)
         k1.metric("Tracked Names", len(tracker_df))
@@ -336,7 +337,7 @@ def render() -> None:
                     "Company",
                     view_trk["Symbol"].tolist(),
                     index=view_trk["Symbol"].tolist().index(picked_sym) if picked_sym in set(view_trk["Symbol"]) else 0,
-                    format_func=resolve_display_symbol,
+                    format_func=lambda s: resolve_display_symbol(s, bse_id_map=bse_id_map),
                 )
                 upd_status = u2.selectbox("Watch Status", WATCH_STATUSES)
                 upd_note = u3.text_input("Quick Note", placeholder="e.g. Awaiting H2 margin recovery...")

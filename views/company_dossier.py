@@ -301,6 +301,7 @@ def _render_tradingview_lightweight_chart(
     show_dema20: bool = False,
     show_dema200: bool = True,
     show_dma50: bool = False,
+    display_symbol: str = "",
 ) -> None:
     """Render synchronized TradingView Lightweight Charts: B&W Candlesticks + Volume + RSI (55 midline)."""
     ohlc_by_date = {str(r["date"]): r for r in (ohlc_records or []) if r.get("date")}
@@ -381,10 +382,11 @@ def _render_tradingview_lightweight_chart(
         else:
             rsi_data.append({"time": d_str})
 
+    title_sym = display_symbol or resolve_display_symbol(bundle.symbol)
     title_suffix = f"{interval} · Heikin Ashi · Log" if chart_label == "Heikin Ashi" else f"{interval} · Log"
     chart_payload = _json.dumps(
         {
-            "title": f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {title_suffix}",
+            "title": f"{bundle.name} ({title_sym}) · {title_suffix}",
             "interval": interval,
             "candleMode": candle_mode,
             "candles": candle_data,
@@ -823,6 +825,9 @@ def render_price_chart(
     show_dema20 = c_ma3.checkbox("20 DEMA", value=False, key=f"{key_prefix}_ma_20d_{bundle.symbol}")
     show_dma50 = c_ma4.checkbox("50 DMA", value=False, key=f"{key_prefix}_ma_50_{bundle.symbol}")
 
+    bse_map = active_client.get_bse_scrip_id_map() if hasattr(active_client, "get_bse_scrip_id_map") else {}
+    disp_sym = resolve_display_symbol(bundle.symbol, bse_id_map=bse_map)
+
     if chart_engine in {"Candlestick", "Heikin Ashi"}:
         if not tf_ohlc:
             st.caption("Daily OHLC unavailable from exchanges for this ticker; showing close series with Volume & RSI.")
@@ -837,6 +842,7 @@ def render_price_chart(
             show_dema20=show_dema20,
             show_dema200=show_dema200,
             show_dma50=show_dma50,
+            display_symbol=disp_sym,
         )
     else:
         # Classic Plotly Price & EMA/DEMA Chart + Volume + RSI(55 midline)
@@ -861,7 +867,7 @@ def render_price_chart(
                 go.Scatter(x=df["date"], y=df["dma50"], name="50 DMA", line=dict(color="#D97706", width=1.2, dash="dot"))
             )
         fig_p.update_layout(
-            title=dict(text=f"{bundle.name} ({resolve_display_symbol(bundle.symbol)}) · {interval} · Log — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
+            title=dict(text=f"{bundle.name} ({disp_sym}) · {interval} · Log — Price & Moving Averages", x=0, font=dict(size=15, color="#14213D")),
             height=360,
             margin=dict(l=16, r=16, t=62, b=18),
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1, font=dict(size=11)),
@@ -1024,7 +1030,8 @@ def render_screener_dossier(
     f = bundle.fundamental
     t = bundle.technical
     tf = round(f.fundamental_score * funda_weight + t.technical_score * (1.0 - funda_weight), 1)
-    disp_sym = resolve_display_symbol(bundle.symbol)
+    bse_map = client.get_bse_scrip_id_map() if hasattr(client, "get_bse_scrip_id_map") else {}
+    disp_sym = resolve_display_symbol(bundle.symbol, bse_id_map=bse_map)
 
     with st.container(border=True):
         # Header Bar
@@ -1056,7 +1063,7 @@ def render_screener_dossier(
                         "note": "",
                     }
                 )
-                st.toast(f"Saved {bundle.symbol} to Watchlist.")
+                st.toast(f"Saved {disp_sym} to Watchlist.")
         with h3:
             st.link_button("Screener Page ↗", f"{BASE_URL}{bundle.url_path}", width="stretch")
 
